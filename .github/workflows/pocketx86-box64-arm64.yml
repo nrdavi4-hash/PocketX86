@@ -1,0 +1,83 @@
+name: PocketX86 - build Box64 ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "scripts/fetch-sources.sh"
+      - "config/soucer.lock"
+      - ".github/workflows/pocketx86-box64-arm64.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pocketx86-box64-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-box64:
+    name: Compilar Box64 Linux ARM64 (glibc)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - name: Checkout PocketX86
+        uses: actions/checkout@v4
+
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git cmake build-essential pkg-config
+
+      - name: Preparar arquivo de versões
+        run: |
+          if [ -f config/soucer.lock ] && [ ! -f config/sources.lock ]; then
+            cp config/soucer.lock config/sources.lock
+          fi
+          test -f config/sources.lock
+
+      - name: Baixar fontes oficiais
+        shell: bash
+        run: |
+          chmod +x scripts/fetch-sources.sh
+          scripts/fetch-sources.sh "$RUNNER_TEMP/pocketx86-upstream"
+
+      - name: Configurar Box64 ARM64
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cmake -S "$RUNNER_TEMP/pocketx86-upstream/box64" \
+                -B "$RUNNER_TEMP/box64-build" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DARM_DYNAREC=ON
+
+      - name: Compilar Box64
+        run: cmake --build "$RUNNER_TEMP/box64-build" --parallel 2
+
+      - name: Verificar e preparar artefato
+        shell: bash
+        run: |
+          set -euo pipefail
+          BOX64_BIN="$(find "$RUNNER_TEMP/box64-build" -type f -name box64 -perm -111 | head -n 1)"
+          test -n "$BOX64_BIN"
+          file "$BOX64_BIN"
+          readelf -h "$BOX64_BIN" | grep -E 'Machine:.*AArch64'
+          mkdir -p dist/bin
+          install -m 0755 "$BOX64_BIN" dist/bin/box64
+          cp "$RUNNER_TEMP/pocketx86-upstream/SOURCE-INFO.txt" dist/
+          {
+            echo "## Box64 ARM64 build"
+            echo "- Compilação Linux ARM64 concluída."
+            echo "- Arquitetura verificada: AArch64."
+            echo "- Binário ELF Linux/glibc; não é executável Android/Bionic."
+            echo "- Não copiar diretamente para o APK."
+            echo "- Wine, rootfs e integração Android ainda não foram construídos."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publicar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketx86-box64-linux-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
