@@ -1,40 +1,39 @@
-# PocketX86 — projeto inicial Android
+# PocketX86 — scripts de integração do runtime
 
-PocketX86 é um protótipo Android para organizar e analisar executáveis Windows.
-**Esta versão ainda NÃO executa jogos ou programas Windows.** Ela oferece uma base
-de aplicativo, seleção de arquivos EXE, inspeção básica de cabeçalhos PE, logs e
-estrutura nativa CMake/JNI.
+Este pacote adiciona scripts de integração para Box64, Box86, Wine, DXVK e VKD3D-Proton.
 
-## Requisitos
-- Android Studio recente
-- JDK 17
-- Android SDK 34
-- NDK e CMake instalados pelo SDK Manager
-- Gradle 8.7 ou compatível com Android Gradle Plugin 8.5.2
+## Importante: o que este pacote faz e não faz
 
-## Compilar
-Abra a pasta no Android Studio e aguarde a sincronização do Gradle. Se preferir
-terminal com Gradle instalado:
-```bash
-gradle assembleDebug
+- `run-exe.sh` prepara o ambiente e inicia um EXE usando um Wine já instalado.
+- `install-dxvk.sh` e `install-vkd3d.sh` instalam DLLs dentro de um prefixo Wine.
+- `check-runtime.sh` verifica os componentes e o Vulkan disponíveis.
+- `build-sources.sh` baixa as fontes upstream e registra as revisões usadas.
+
+**Não é um runtime pronto.** O Box64, Box86 e Wine precisam estar compilados para o ambiente ARM64/Android usado pelo PocketX86 e empacotados com um rootfs glibc compatível. Um `git clone` não produz esses binários. O build genérico de Wine para Linux desktop não pode ser copiado diretamente para Android.
+
+## Layout esperado dentro do diretório privado do app
+
+```text
+files/pocketx86/
+  rootfs/                 # rootfs glibc ARM64 preparado para Android
+  bin/box64
+  bin/box86               # opcional
+  wine/bin/wine
+  wine/bin/wineboot
+  dxvk/x64/*.dll
+  vkd3d/x64/*.dll
+  prefixes/default/
 ```
-APK esperado: `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Situação real das funcionalidades
-- Selecionar um EXE: implementado.
-- Ler e identificar o cabeçalho PE: implementado de forma básica.
-- Teste do pequeno interpretador didático: implementado.
-- Emulação x86/x86-64 real: NÃO implementada.
-- Box64/Box86, Wine, DXVK e VKD3D: NÃO incluídos nem compilados.
-- Execução de jogos Windows: NÃO disponível nesta versão.
+Os caminhos podem ser ajustados pelas variáveis de ambiente nos scripts.
 
-## Próximas etapas técnicas
-1. Adicionar um runtime ARM64 compatível e testar sua licença/versão.
-2. Integrar Box64/Box86 e suas dependências por builds NDK reproduzíveis.
-3. Integrar Wine para Android/ARM64 de forma compatível.
-4. Implementar diretórios de prefixo, instalação e inicialização de programas.
-5. Só depois adicionar DXVK/VKD3D e selecionar a camada Vulkan apropriada.
-6. Implementar controles na tela, configurações e relatórios de falhas.
+## Chamada pelo app
 
-Não selecione drivers Adreno/Turnip para um aparelho com GPU Mali. O caminho gráfico
-deve ser validado para a GPU e versão Vulkan do aparelho.
+O app deve copiar os scripts para o armazenamento privado, marcar `run-exe.sh` como executável e iniciá-lo com o caminho absoluto do EXE. Não execute EXEs desconhecidos. Não use `su`/root para iniciar jogos.
+
+Exemplo de argumentos:
+`run-exe.sh /caminho/privado/jogo.exe`
+
+## Mali-G57
+
+Não instale Turnip/Adreno. DXVK/VKD3D só funcionam se o driver Vulkan Mali expuser os recursos necessários. VKD3D-Proton pode exigir Vulkan 1.3 e extensões adicionais; o script apenas verifica e não promete compatibilidade.
