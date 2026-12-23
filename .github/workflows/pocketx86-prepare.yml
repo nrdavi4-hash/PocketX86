@@ -1,0 +1,80 @@
+name: PocketX86 - preparar fontes e validar runtime
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "config/soucer.lock"
+      - "scripts/fetch-sources.sh"
+      - ".github/workflows/pocketx86-prepare.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pocketx86-prepare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Baixar e validar fontes upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Baixar PocketX86
+        uses: actions/checkout@v4
+
+      - name: Instalar ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git file unzip tar zstd
+
+      - name: Corrigir nome do arquivo lock legado
+        shell: bash
+        run: |
+          if [[ -f config/soucer.lock && ! -f config/sources.lock ]]; then
+            cp config/soucer.lock config/sources.lock
+          fi
+          test -f config/sources.lock
+
+      - name: Baixar fontes oficiais
+        shell: bash
+        run: |
+          chmod +x scripts/fetch-sources.sh
+          scripts/fetch-sources.sh "$RUNNER_TEMP/pocketx86-upstream"
+
+      - name: Validar estrutura das fontes
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/pocketx86-upstream"
+          test -f "$SRC/box64/CMakeLists.txt"
+          test -f "$SRC/box86/CMakeLists.txt"
+          test -x "$SRC/wine/configure"
+
+          {
+            echo "## PocketX86 - preparação concluída"
+            echo ""
+            echo "- Box64: código-fonte encontrado."
+            echo "- Box86: código-fonte encontrado."
+            echo "- Wine: script configure encontrado."
+            echo ""
+            echo "### O que esta etapa NÃO faz"
+            echo "- Não compila nem instala um runtime Android pronto."
+            echo "- Não gera executáveis Box64/Box86 nem um Wine Android."
+            echo "- Não executa arquivos EXE ou jogos."
+            echo "- Não garante compatibilidade DXVK/VKD3D com a Mali-G57."
+            echo ""
+            echo "### Bloqueios técnicos a resolver na próxima etapa"
+            echo "- Box64/Wine precisam de um userspace ARM64 glibc compatível; Android usa Bionic."
+            echo "- O bundle Box64 enviado nesta conversa contém bibliotecas x86, não o executável Box64."
+            echo "- O build Android precisa de uma estratégia de rootfs/execução e dependências compatíveis."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Salvar fontes como artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketx86-upstream-sources
+          path: ${{ runner.temp }}/pocketx86-upstream/
+          if-no-files-found: error
+          retention-days: 7
