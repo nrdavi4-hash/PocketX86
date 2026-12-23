@@ -1,0 +1,7 @@
+# Repositórios upstream oficiais
+BOX64_REPO=https://github.com/ptitSeb/box64.git
+BOX64_REF=main
+BOX86_REPO=https://github.com/ptitSeb/box86.git
+BOX86_REF=master
+WINE_REPO=https://gitlab.winehq.org/wine/wine.git
+WINE_REF=master
