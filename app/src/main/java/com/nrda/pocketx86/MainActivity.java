@@ -1,85 +1,114 @@
 package com.nrda.pocketx86;
 
 import android.app.Activity;
-import android.content.Intent;
-import android.graphics.Color;
-import android.net.Uri;
 import android.os.Bundle;
-import android.view.View;
-import android.widget.*;
+import android.content.Intent;
+import android.net.Uri;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import java.io.InputStream;
-import java.util.Arrays;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 
 public class MainActivity extends Activity {
+    private static final int PICK_EXE = 1001;
+    private TextView status;
+    private TextView log;
+    private final GameManager gameManager = new GameManager();
+    private final SettingsManager settings = new SettingsManager();
+
     static { System.loadLibrary("pocketx86"); }
-    private native String rodar(String bytes);
-    private native String analisar(byte[] dados);
+    private native String nativeAnalyze(byte[] data);
+    private native String nativeSelfTest();
 
-    private TextView saida;
-
-    @Override
-    protected void onCreate(Bundle b) {
-        super.onCreate(b);
-        LinearLayout tela = new LinearLayout(this);
-        tela.setOrientation(LinearLayout.VERTICAL);
-        tela.setPadding(48, 120, 48, 48);
-
-        tela.addView(texto("PocketX86", 32));
-        tela.addView(botao("Abrir .exe", v -> escolher()));
-
-        tela.addView(texto("Teste do processador", 18));
-        EditText entrada = new EditText(this);
-        entrada.setText("B8 05 00 00 00 83 C0 03 F4");
-        entrada.setTextColor(Color.WHITE);
-        tela.addView(entrada);
-        tela.addView(botao("Executar bytes",
-                v -> saida.setText(rodar(entrada.getText().toString()))));
-
-        saida = texto("Escolha um arquivo .exe", 20);
-        tela.addView(saida);
-
-        ScrollView rolagem = new ScrollView(this);
-        rolagem.setBackgroundColor(Color.rgb(18, 18, 24));
-        rolagem.addView(tela);
-        setContentView(rolagem);
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        buildUi();
+        appendLog("PocketX86 iniciado.");
+        appendLog("Aviso: esta versão analisa EXE, mas ainda não executa jogos Windows.");
+        appendLog("Dispositivo: " + android.os.Build.MODEL);
     }
 
-    private TextView texto(String s, int tamanho) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(tamanho);
-        t.setTextColor(Color.WHITE);
-        t.setPadding(0, 32, 0, 16);
-        return t;
+    private void buildUi() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(24, 28, 24, 24);
+        page.setBackgroundColor(0xFF101820);
+
+        TextView title = new TextView(this);
+        title.setText("PocketX86");
+        title.setTextSize(28);
+        title.setTextColor(0xFFFFFFFF);
+        page.addView(title);
+
+        status = new TextView(this);
+        status.setText("Protótipo • análise de executáveis");
+        status.setTextColor(0xFFB8C7D1);
+        status.setPadding(0, 8, 0, 18);
+        page.addView(status);
+
+        addButton(page, "Selecionar arquivo EXE", v -> pickExe());
+        addButton(page, "Teste do núcleo", v -> appendLog(nativeSelfTest()));
+        addButton(page, "Configurações", v -> appendLog(settings.describe()));
+        addButton(page, "Biblioteca de jogos", v -> appendLog(gameManager.describe()));
+
+        TextView logTitle = new TextView(this);
+        logTitle.setText("LOG");
+        logTitle.setTextColor(0xFF63D5C7);
+        logTitle.setPadding(0, 22, 0, 8);
+        page.addView(logTitle);
+
+        log = new TextView(this);
+        log.setTextColor(0xFFE4EDF2);
+        log.setTextSize(13);
+        log.setTextIsSelectable(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(log);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        setContentView(page);
     }
 
-    private Button botao(String s, View.OnClickListener acao) {
-        Button bt = new Button(this);
-        bt.setText(s);
-        bt.setOnClickListener(acao);
-        return bt;
+    private void addButton(LinearLayout parent, String text, android.view.View.OnClickListener listener) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setOnClickListener(listener);
+        parent.addView(button, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void escolher() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        startActivityForResult(i, 1);
+    private void pickExe() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.setType("*/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(intent, PICK_EXE);
     }
 
-    @Override
-    protected void onActivityResult(int pedido, int resultado, Intent dados) {
-        super.onActivityResult(pedido, resultado, dados);
-        if (pedido != 1 || resultado != RESULT_OK || dados == null) return;
-        Uri arquivo = dados.getData();
-        try (InputStream in = getContentResolver().openInputStream(arquivo)) {
-            byte[] buf = new byte[65536];
-            int total = 0, n;
-            while (total < buf.length && (n = in.read(buf, total, buf.length - total)) > 0)
-                total += n;
-            saida.setText(analisar(Arrays.copyOf(buf, total)));
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_EXE || resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        try (InputStream in = getContentResolver().openInputStream(uri);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (in == null) throw new IOException("Não foi possível abrir o arquivo.");
+            byte[] buffer = new byte[8192];
+            int count;
+            int limit = 1024 * 1024;
+            while ((count = in.read(buffer)) != -1 && out.size() < limit) {
+                int allowed = Math.min(count, limit - out.size());
+                out.write(buffer, 0, allowed);
+            }
+            String result = nativeAnalyze(out.toByteArray());
+            status.setText("Arquivo analisado");
+            appendLog("Resultado: " + result);
         } catch (Exception e) {
-            saida.setText("Não foi possível ler: " + e.getMessage());
+            appendLog("Erro ao ler EXE: " + e.getMessage());
         }
+    }
+
+    private void appendLog(String message) {
+        if (log != null) log.append("• " + message + "\n");
     }
 }
