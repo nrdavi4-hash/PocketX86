@@ -1,0 +1,124 @@
+
+name: PocketX86 - RootFS ARM64 + Box64
+
+on:
+  workflow_dispatch:
+    inputs:
+      box64_run_id:
+        description: "ID da execução que gerou pocketx86-box64-linux-arm64"
+        required: true
+        default: "51444578956"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: pocketx86-rootfs-arm64
+  cancel-in-progress: false
+
+jobs:
+  rootfs:
+    name: Montar RootFS Ubuntu ARM64 com glibc e Box64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    steps:
+      - name: Baixar artefato Box64 da execução anterior
+        uses: actions/download-artifact@v4
+        with:
+          name: pocketx86-box64-linux-arm64
+          path: box64-artifact
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.box64_run_id }}
+
+      - name: Instalar ferramentas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap zstd file binutils
+
+      - name: Criar RootFS ARM64
+        shell: bash
+        run: |
+          set -euxo pipefail
+          ROOTFS="$GITHUB_WORKSPACE/dist/rootfs"
+
+          sudo mkdir -p "$ROOTFS"
+
+          sudo debootstrap \
+            --arch=arm64 \
+            --variant=minbase \
+            noble \
+            "$ROOTFS" \
+            http://ports.ubuntu.com/ubuntu-ports
+
+          sudo chroot "$ROOTFS" /usr/bin/apt-get update
+
+          sudo chroot "$ROOTFS" /usr/bin/apt-get install \
+            -y --no-install-recommends \
+            libstdc++6 libgcc-s1 ca-certificates
+
+          sudo chroot "$ROOTFS" /usr/bin/apt-get clean
+          sudo rm -rf "$ROOTFS/var/lib/apt/lists/"*
+
+      - name: Integrar e testar Box64 dentro do RootFS
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          BOX64="$(find box64-artifact -type f -name box64 | head -n 1)"
+          test -n "$BOX64"
+
+          file "$BOX64"
+          readelf -h "$BOX64" | grep -E 'Machine:.*AArch64'
+
+          ROOTFS="$GITHUB_WORKSPACE/dist/rootfs"
+
+          sudo install -D -m 0755 \
+            "$BOX64" \
+            "$ROOTFS/usr/local/bin/box64"
+
+          sudo chroot "$ROOTFS" \
+            /usr/local/bin/box64 --version
+
+      - name: Criar manifesto e pacote
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          mkdir -p dist
+
+          {
+            echo "PocketX86 RootFS ARM64"
+            echo "Base: Ubuntu 24.04 arm64"
+            echo "Libc: glibc do Ubuntu 24.04"
+            echo "Box64: integrado em /usr/local/bin/box64"
+            echo "Validação: box64 --version executado dentro do chroot ARM64"
+            echo "Wine: ainda não incluído"
+            echo "DXVK/VKD3D: ainda não instalados"
+            echo "Este pacote não é um APK nem um runtime Windows completo."
+          } > dist/BUILD-INFO.txt
+
+          sudo tar --numeric-owner -C dist \
+            -I 'zstd -T0 -10' \
+            -cf dist/pocketx86-rootfs-arm64-box64.tar.zst rootfs
+
+          sha256sum dist/pocketx86-rootfs-arm64-box64.tar.zst \
+            > dist/SHA256SUMS.txt
+
+      - name: Publicar RootFS
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketx86-rootfs-arm64-box64
+          path: |
+            dist/pocketx86-rootfs-arm64-box64.tar.zst
+            dist/BUILD-INFO.txt
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Resumo
+        if: always()
+        run: |
+          echo "O artefato inclui RootFS ARM64 com glibc e Box64. Wine x86-64 e suas bibliotecas ainda exigem uma etapa de build separada." >> "$GITHUB_STEP_SUMMARY"
