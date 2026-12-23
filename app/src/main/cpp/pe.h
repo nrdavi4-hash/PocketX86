@@ -1,32 +1,25 @@
 #pragma once
-#include <cstdint>
-#include <cstddef>
+#include <string>
 #include <vector>
+#include <cstdint>
 
-// Informações básicas de um .exe (formato PE)
-struct PE {
-    bool valido = false;
-    bool bits64 = false;
-    uint32_t entrada = 0;   // RVA: onde o código começa, na memória
-};
-
-// Lê n bytes (o menor vem primeiro); o chamador já conferiu o tamanho
-inline uint32_t ler(const std::vector<uint8_t>& d, size_t pos, int n) {
-    uint32_t v = 0;
-    for (int i = 0; i < n; i++) v |= (uint32_t)d[pos + i] << (8 * i);
-    return v;
+inline uint32_t read_u32(const std::vector<unsigned char>& b, size_t p) {
+    if (p + 4 > b.size()) return 0;
+    return static_cast<uint32_t>(b[p]) |
+           (static_cast<uint32_t>(b[p+1]) << 8) |
+           (static_cast<uint32_t>(b[p+2]) << 16) |
+           (static_cast<uint32_t>(b[p+3]) << 24);
 }
 
-inline PE lerPE(const std::vector<uint8_t>& d) {
-    PE r;
-    if (d.size() < 64 || d[0] != 'M' || d[1] != 'Z') return r;  // assinatura DOS
-    size_t pe = ler(d, 0x3C, 4);                 // onde fica o cabeçalho PE
-    if (pe > d.size() || d.size() - pe < 44) return r;
-    if (ler(d, pe, 4) != 0x00004550) return r;   // "PE\0\0"
-    uint32_t tipo = ler(d, pe + 24, 2);          // 0x10B = 32 bits, 0x20B = 64
-    if (tipo != 0x10B && tipo != 0x20B) return r;
-    r.bits64 = tipo == 0x20B;
-    r.entrada = ler(d, pe + 40, 4);
-    r.valido = true;
-    return r;
+inline std::string inspect_pe(const std::vector<unsigned char>& b) {
+    if (b.size() < 64 || b[0] != 'M' || b[1] != 'Z') return "Não parece ser um executável PE válido (assinatura MZ ausente).";
+    const uint32_t pe = read_u32(b, 0x3C);
+    if (pe + 6 > b.size()) return "Cabeçalho PE incompleto nos dados lidos.";
+    if (b[pe] != 'P' || b[pe+1] != 'E' || b[pe+2] != 0 || b[pe+3] != 0) return "Assinatura PE inválida.";
+    const uint16_t machine = static_cast<uint16_t>(b[pe+4] | (b[pe+5] << 8));
+    std::string arch = "desconhecida";
+    if (machine == 0x014c) arch = "x86 (32 bits)";
+    else if (machine == 0x8664) arch = "x86-64";
+    else if (machine == 0xAA64) arch = "ARM64";
+    return "Cabeçalho PE reconhecido. Arquitetura: " + arch + ". Análise apenas; não executa o arquivo.";
 }

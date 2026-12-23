@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(pocketx86 CXX)
-set(CMAKE_CXX_STANDARD 17)
-add_library(pocketx86 SHARED native.cpp)
+project(pocketx86 LANGUAGES CXX)
+add_library(pocketx86 SHARED native.cpp cpu.h pe.h)
+target_compile_features(pocketx86 PRIVATE cxx_std_17)
+target_compile_options(pocketx86 PRIVATE -Wall -Wextra)

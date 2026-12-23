@@ -1,44 +1,35 @@
 #pragma once
-#include <cstdint>   // tipos com tamanho fixo (uint8_t, uint32_t)
-#include <cstddef>   // size_t
-#include <cstdio>    // printf
-#include <vector>    // lista de bytes
+#include <cstdint>
+#include <cstddef>
 
-struct CPU {
-    uint32_t reg[8] = {0};  // EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI
-    size_t ip = 0;          // posição da próxima instrução
-};
+/** Interpretador mínimo para demonstração, não compatível com programas x86 reais. */
+struct TinyCpu {
+    uint32_t reg[8]{};
+    size_t ip = 0;
+    const unsigned char* code = nullptr;
+    size_t size = 0;
+    bool halted = false;
 
-// Executa o programa; devolve false se algo der errado
-bool executar(CPU& cpu, const std::vector<uint8_t>& mem) {
-    for (int passos = 0; passos < 1000; passos++) {   // evita laço infinito
-        if (cpu.ip >= mem.size()) return true;        // fim do programa
-        uint8_t op = mem[cpu.ip++];                   // lê o opcode
-        size_t resta = mem.size() - cpu.ip;           // bytes que sobram
+    void load(const unsigned char* data, size_t length) {
+        code = data; size = length; ip = 0; halted = false;
+        for (auto &r : reg) r = 0;
+    }
 
-        if (op >= 0xB8 && op <= 0xBF) {               // MOV reg, número de 32 bits
-            if (resta < 4) return false;
-            uint32_t v = 0;
-            for (int i = 0; i < 4; i++)               // o byte menor vem primeiro
-                v |= (uint32_t)mem[cpu.ip++] << (8 * i);
-            cpu.reg[op - 0xB8] = v;
-        } else if (op == 0x83) {                      // ADD reg, número de 8 bits
-            if (resta < 2) return false;
-            uint8_t modrm = mem[cpu.ip++];
-            if ((modrm & 0xF8) != 0xC0) return false; // só ADD em registrador
-            int8_t v = (int8_t)mem[cpu.ip++];         // pode ser negativo
-            cpu.reg[modrm & 7] += (uint32_t)(int32_t)v;
-        } else if (op == 0xEB) {                      // JMP curto
-            if (resta < 1) return false;
-            int8_t salto = (int8_t)mem[cpu.ip++];
-            cpu.ip += salto;                          // pula para frente ou para trás
-        } else if (op == 0xF4) {                      // HLT: parar
-            return true;
-        } else {
-            printf("Instrucao desconhecida: %02X\n", op);
-            return false;
+    void run(size_t maxSteps) {
+        for (size_t step = 0; step < maxSteps && !halted && ip < size; ++step) {
+            const unsigned char op = code[ip++];
+            if (op >= 0xB8 && op <= 0xBF && ip + 4 <= size) {
+                const unsigned i = op - 0xB8;
+                reg[i] = static_cast<uint32_t>(code[ip]) |
+                         (static_cast<uint32_t>(code[ip+1]) << 8) |
+                         (static_cast<uint32_t>(code[ip+2]) << 16) |
+                         (static_cast<uint32_t>(code[ip+3]) << 24);
+                ip += 4;
+            } else if (op == 0xF4) {
+                halted = true;
+            } else {
+                halted = true; // instrução não suportada
+            }
         }
     }
-    return false;                                     // passou do limite
-}
-
+};
