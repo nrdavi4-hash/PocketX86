@@ -10,7 +10,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.Map;
-import java.util.HashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -24,29 +23,42 @@ public final class GameLauncher {
     }
 
     private final Context context;
-    private final Handler handler =
-            new Handler(Looper.getMainLooper());
+    private final Handler handler;
+    private final ExecutorService executor;
 
-    private final ExecutorService executor =
-            Executors.newSingleThreadExecutor();
-
-    private volatile Process process;
+    private volatile Process currentProcess;
 
     public GameLauncher(Context context) {
         this.context = context.getApplicationContext();
+        this.handler = new Handler(Looper.getMainLooper());
+        this.executor = Executors.newSingleThreadExecutor();
     }
 
+    // --------------------------------------------------
+    // CAMINHOS
+    // --------------------------------------------------
+
     private File getHome() {
-        return RuntimeInstaller.getHome(context);
+        return new File(context.getFilesDir(), "pocketx86");
     }
 
     private File getRootfs() {
-        return RuntimeInstaller.getRootfs(context);
+        return new File(
+                getHome(),
+                "runtime/rootfs"
+        );
     }
 
-    private File getScript() {
+    private File getScripts() {
         return new File(
-                RuntimeInstaller.getScripts(context),
+                getHome(),
+                "scripts"
+        );
+    }
+
+    private File getRunScript() {
+        return new File(
+                getScripts(),
                 "run-exe.sh"
         );
     }
@@ -58,107 +70,252 @@ public final class GameLauncher {
         );
     }
 
-    private File getProotTmp() throws IOException {
-        File dir = new File(context.getCacheDir(), "proot-tmp");
-
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw new IOException("Não foi possível criar PROOT_TMP_DIR.");
-        }
-
-        if (!dir.isDirectory()) {
-            throw new IOException("PROOT_TMP_DIR inválido.");
-        }
-
-        return dir;
-    }
+    // --------------------------------------------------
+    // VERIFICAR RUNTIME
+    // --------------------------------------------------
 
     public boolean validateRuntime() {
-        File rootfs = getRootfs();
-        File env = new File(rootfs, "usr/bin/env");
-        File shell = new File(rootfs, "bin/sh");
 
-        return getProot().isFile()
-                && getProot().canExecute()
-                && getScript().isFile()
-                && rootfs.isDirectory()
-                && env.exists()
-                && shell.exists();
+        File home = getHome();
+        File rootfs = getRootfs();
+        File proot = getProot();
+        File script = getRunScript();
+
+        if (!home.exists()) {
+            return false;
+        }
+
+        if (!rootfs.exists() || !rootfs.isDirectory()) {
+            return false;
+        }
+
+        if (!new File(rootfs, "usr/bin/env").exists()) {
+            return false;
+        }
+
+        if (!new File(rootfs, "bin/sh").exists()
+                && !new File(rootfs, "usr/bin/sh").exists()) {
+            return false;
+        }
+
+        if (!proot.exists() || !proot.isFile()) {
+            return false;
+        }
+
+        if (!script.exists() || !script.isFile()) {
+            return false;
+        }
+
+        return true;
     }
 
-    public Process launch(File exe, Callback callback)
-            throws IOException {
+    // --------------------------------------------------
+    // INICIAR JOGO
+    // --------------------------------------------------
 
-        if (exe == null || !exe.isFile()) {
-            throw new IOException("Arquivo EXE não encontrado.");
+    public Process launch(File gameFile, Callback callback) {
+
+        if (gameFile == null || !gameFile.exists()) {
+            notifyError(callback, "Arquivo do jogo não encontrado.");
+            return null;
+        }
+
+        if (!gameFile.isFile()) {
+            notifyError(callback, "O caminho do jogo não é um arquivo.");
+            return null;
         }
 
         if (!validateRuntime()) {
-            throw new IOException("Runtime incompleto ou PRoot ausente.");
+            notifyError(
+                    callback,
+                    "Runtime incompleto. Verifique o PRoot, RootFS e scripts."
+            );
+            return null;
         }
 
-        File script = getScript();
-
-        ProcessBuilder builder = new ProcessBuilder(
-                "/system/bin/sh",
-                script.getAbsolutePath(),
-                exe.getAbsolutePath()
-        );
-
-        Map<String, String> env = builder.environment();
-
-        env.put("POCKETX86_HOME", getHome().getAbsolutePath());
-        env.put("POCKETX86_GAME_DIR", exe.getParent());
-        env.put("POCKETX86_GAME_NAME", exe.getName());
-        env.put("POCKETX86_PROOT", getProot().getAbsolutePath());
-        env.put("PROOT_TMP_DIR", getProotTmp().getAbsolutePath());
-
-        builder.directory(getHome());
-        builder.redirectErrorStream(true);
-
-        process = builder.start();
-
-        Process running = process;
-
-        if (callback != null) {
-            callback.onStarted("Processo iniciado.");
-
-            executor.execute(() -> readOutput(running, callback));
+        if (currentProcess != null && currentProcess.isAlive()) {
+            notifyError(callback, "Já existe um jogo em execução.");
+            return null;
         }
 
-        return running;
+        try {
+            File home = getHome();
+            File rootfs = getRootfs();
+            File proot = getProot();
+            File script = getRunScript();
+
+            File tempDirectory = new File(
+                    context.getCacheDir(),
+                    "proot-tmp"
+            );
+
+            if (!tempDirectory.exists()
+                    && !tempDirectory.mkdirs()) {
+                notifyError(
+                        callback,
+                        "Não foi possível criar a pasta temporária do PRoot."
+                );
+                return null;
+            }
+
+            String tempPath = tempDirectory.getAbsolutePath();
+
+            String[] command = {
+                    "/system/bin/sh",
+                    script.getAbsolutePath(),
+                    gameFile.getAbsolutePath()
+            };
+
+            ProcessBuilder builder = new ProcessBuilder(command);
+
+            builder.directory(home);
+            builder.redirectErrorStream(true);
+
+            Map<String, String> env = builder.environment();
+
+            env.put("POCKETX86_HOME", home.getAbsolutePath());
+            env.put("POCKETX86_ROOTFS", rootfs.getAbsolutePath());
+            env.put("POCKETX86_GAME_DIR", gameFile.getParent());
+            env.put("POCKETX86_GAME_NAME", gameFile.getName());
+            env.put("POCKETX86_PROOT", proot.getAbsolutePath());
+            env.put("PROOT_TMP_DIR", tempPath);
+
+            Process process = builder.start();
+
+            currentProcess = process;
+
+            handler.post(() ->
+                    callback.onStarted("Processo iniciado.")
+            );
+
+            executor.execute(() ->
+                    readOutput(process, callback)
+            );
+
+            return process;
+
+        } catch (Exception e) {
+
+            String message = e.getMessage();
+
+            if (message == null) {
+                message = "Erro desconhecido ao iniciar o jogo.";
+            }
+
+            notifyError(callback, message);
+            return null;
+        }
     }
 
+    // --------------------------------------------------
+    // LER SAÍDA DO PROCESSO
+    // --------------------------------------------------
+
     private void readOutput(Process running, Callback callback) {
+
         try (
                 BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(running.getInputStream())
+                        new InputStreamReader(
+                                running.getInputStream()
+                        )
                 )
         ) {
+
             String line;
 
             while ((line = reader.readLine()) != null) {
-                handler.post(() -> callback.onOutput(line));
+
+                // Variável final para uso dentro da lambda.
+                final String outputLine = line;
+
+                handler.post(() ->
+                        callback.onOutput(outputLine)
+                );
             }
 
-            int code = running.waitFor();
+            int exitCode = running.waitFor();
 
-            handler.post(() -> callback.onFinished(code));
+            if (currentProcess == running) {
+                currentProcess = null;
+            }
 
-        } catch (Exception e) {
-            handler.post(() -> callback.onError(e.getMessage()));
+            handler.post(() ->
+                    callback.onFinished(exitCode)
+            );
+
+        } catch (IOException e) {
+
+            notifyError(
+                    callback,
+                    "Erro ao ler saída do processo: " + e.getMessage()
+            );
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            notifyError(
+                    callback,
+                    "Leitura do processo interrompida."
+            );
         }
     }
+
+    // --------------------------------------------------
+    // PARAR JOGO
+    // --------------------------------------------------
 
     public void stop() {
-        Process current = process;
 
-        if (current != null && current.isAlive()) {
-            current.destroy();
+        Process process = currentProcess;
+
+        if (process != null) {
+
+            process.destroy();
+
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+
+            currentProcess = null;
         }
     }
 
+    // --------------------------------------------------
+    // ESTADO
+    // --------------------------------------------------
+
+    public boolean isRunning() {
+
+        Process process = currentProcess;
+
+        return process != null && process.isAlive();
+    }
+
+    // --------------------------------------------------
+    // ERROS
+    // --------------------------------------------------
+
+    private void notifyError(
+            Callback callback,
+            String message
+    ) {
+
+        if (callback != null) {
+            handler.post(() ->
+                    callback.onError(message)
+            );
+        }
+    }
+
+    // --------------------------------------------------
+    // ENCERRAR
+    // --------------------------------------------------
+
     public void shutdown() {
+
         stop();
+
         executor.shutdownNow();
     }
 }
