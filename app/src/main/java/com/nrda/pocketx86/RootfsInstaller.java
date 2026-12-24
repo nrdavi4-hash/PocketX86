@@ -4,6 +4,8 @@ package com.nrda.pocketx86;
 import android.content.Context;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -46,10 +48,16 @@ public final class RootfsInstaller {
     private static class PendingHardLink {
         final File destination;
         final String target;
+        final int mode;
 
-        PendingHardLink(File destination, String target) {
+        PendingHardLink(
+                File destination,
+                String target,
+                int mode
+        ) {
             this.destination = destination;
             this.target = target;
+            this.mode = mode;
         }
     }
 
@@ -77,13 +85,15 @@ public final class RootfsInstaller {
         EXECUTOR.execute(() -> {
             try {
                 File rootfs = getRootfsDir();
-                File home = rootfs.getParentFile();
+                File parent = rootfs.getParentFile();
 
-                if (home == null) {
-                    throw new IOException("Diretório inválido.");
+                if (parent == null) {
+                    throw new IOException(
+                            "Diretório RootFS inválido."
+                    );
                 }
 
-                if (!home.exists() && !home.mkdirs()) {
+                if (!parent.exists() && !parent.mkdirs()) {
                     throw new IOException(
                             "Não foi possível criar runtime."
                     );
@@ -104,12 +114,14 @@ public final class RootfsInstaller {
 
                 notifyProgress(
                         callback,
-                        "Preparando RootFS..."
+                        "Removendo RootFS antigo..."
                 );
 
                 deleteDirectory(rootfs);
 
-                if (!rootfs.mkdirs()) {
+                checkCancelled();
+
+                if (!rootfs.mkdirs() && !rootfs.isDirectory()) {
                     throw new IOException(
                             "Não foi possível criar RootFS."
                     );
@@ -123,11 +135,15 @@ public final class RootfsInstaller {
                 extract(archive, rootfs, callback);
 
                 checkCancelled();
+
+                notifyProgress(
+                        callback,
+                        "Validando instalação..."
+                );
+
                 validate(rootfs);
 
-                if (!archive.delete()) {
-                    archive.deleteOnExit();
-                }
+                archive.delete();
 
                 notifyProgress(
                         callback,
@@ -173,7 +189,7 @@ public final class RootfsInstaller {
 
             if (response != HttpURLConnection.HTTP_OK) {
                 throw new IOException(
-                        "Erro no download HTTP: " + response
+                        "Erro HTTP no download: " + response
                 );
             }
 
@@ -181,12 +197,15 @@ public final class RootfsInstaller {
             long downloaded = 0;
 
             try (
-                    InputStream input = new BufferedInputStream(
-                            conn.getInputStream()
-                    );
-                    OutputStream output = new BufferedOutputStream(
-                            new FileOutputStream(destination)
-                    )
+                    InputStream input =
+                            new BufferedInputStream(
+                                    conn.getInputStream()
+                            );
+
+                    OutputStream output =
+                            new BufferedOutputStream(
+                                    new FileOutputStream(destination)
+                            )
             ) {
                 byte[] buffer = new byte[32768];
                 int count;
@@ -254,7 +273,8 @@ public final class RootfsInstaller {
 
                 if (entry.isDirectory()) {
 
-                    if (!output.exists() && !output.mkdirs()) {
+                    if (!output.exists()
+                            && !output.mkdirs()) {
                         throw new IOException(
                                 "Erro criando diretório: " + output
                         );
@@ -277,7 +297,7 @@ public final class RootfsInstaller {
                         );
                     }
 
-                    if (output.exists() || isSymlink(output)) {
+                    if (existsNoFollow(output)) {
                         deleteDirectory(output);
                     }
 
@@ -297,7 +317,8 @@ public final class RootfsInstaller {
                     hardLinks.add(
                             new PendingHardLink(
                                     output,
-                                    entry.getLinkName()
+                                    entry.getLinkName(),
+                                    entry.getMode() & 0777
                             )
                     );
 
@@ -331,36 +352,64 @@ public final class RootfsInstaller {
             }
         }
 
-        notifyProgress(
-                callback,
-                "Processando hardlinks..."
-        );
+        processHardLinks(rootfs, hardLinks);
+    }
 
-        for (PendingHardLink link : hardLinks) {
-            checkCancelled();
+    private void processHardLinks(
+            File rootfs,
+            List<PendingHardLink> links
+    ) throws IOException {
 
-            File source = safeFile(
-                    rootfs,
-                    link.target
+        List<PendingHardLink> pending =
+                new ArrayList<>(links);
+
+        boolean progress;
+
+        do {
+            progress = false;
+
+            for (int i = pending.size() - 1; i >= 0; i--) {
+                checkCancelled();
+
+                PendingHardLink link = pending.get(i);
+
+                File source = safeFile(
+                        rootfs,
+                        link.target
+                );
+
+                if (!source.isFile()) {
+                    continue;
+                }
+
+                File parent = link.destination.getParentFile();
+
+                if (parent != null
+                        && !parent.exists()
+                        && !parent.mkdirs()) {
+                    throw new IOException(
+                            "Erro criando diretório do hardlink."
+                    );
+                }
+
+                copyFile(
+                        source,
+                        link.destination,
+                        link.mode
+                );
+
+                pending.remove(i);
+                progress = true;
+            }
+
+        } while (progress && !pending.isEmpty());
+
+        if (!pending.isEmpty()) {
+            throw new IOException(
+                    "Não foi possível resolver "
+                            + pending.size()
+                            + " hardlinks do RootFS."
             );
-
-            if (!source.isFile()) {
-                throw new IOException(
-                        "Hardlink de origem não encontrado: "
-                                + link.target
-                );
-            }
-
-            File parent = link.destination.getParentFile();
-
-            if (parent != null && !parent.exists()
-                    && !parent.mkdirs()) {
-                throw new IOException(
-                        "Erro criando diretório do hardlink."
-                );
-            }
-
-            copyFile(source, link.destination);
         }
     }
 
@@ -371,9 +420,10 @@ public final class RootfsInstaller {
     ) throws IOException {
 
         try (
-                OutputStream out = new BufferedOutputStream(
-                        new FileOutputStream(output)
-                )
+                OutputStream out =
+                        new BufferedOutputStream(
+                                new FileOutputStream(output)
+                        )
         ) {
             byte[] buffer = new byte[32768];
             int count;
@@ -391,7 +441,8 @@ public final class RootfsInstaller {
 
     private void copyFile(
             File source,
-            File destination
+            File destination,
+            int mode
     ) throws IOException {
 
         try (
@@ -399,6 +450,7 @@ public final class RootfsInstaller {
                         new BufferedInputStream(
                                 new FileInputStream(source)
                         );
+
                 OutputStream output =
                         new BufferedOutputStream(
                                 new FileOutputStream(destination)
@@ -415,7 +467,7 @@ public final class RootfsInstaller {
             output.flush();
         }
 
-        setFileMode(destination, 0644);
+        setFileMode(destination, mode);
     }
 
     private File safeFile(
@@ -433,7 +485,32 @@ public final class RootfsInstaller {
             normalized = normalized.substring(1);
         }
 
-        File output = new File(root, normalized);
+        String[] parts = normalized.split("/");
+        List<String> safeParts = new ArrayList<>();
+
+        for (String part : parts) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+
+            if ("..".equals(part)) {
+                if (safeParts.isEmpty()) {
+                    throw new IOException(
+                            "Caminho fora do RootFS: " + path
+                    );
+                }
+
+                safeParts.remove(safeParts.size() - 1);
+            } else {
+                safeParts.add(part);
+            }
+        }
+
+        File output = root;
+
+        for (String part : safeParts) {
+            output = new File(output, part);
+        }
 
         String rootPath = root.getCanonicalPath();
         String outputPath = output.getAbsolutePath();
@@ -462,30 +539,39 @@ public final class RootfsInstaller {
 
         String normalized = target.replace('\\', '/');
 
-        File resolved;
+        List<String> parts = new ArrayList<>();
 
-        if (normalized.startsWith("/")) {
-            resolved = new File(
-                    root,
-                    normalized.substring(1)
-            );
-        } else {
-            resolved = new File(
-                    output.getParentFile(),
-                    normalized
-            );
+        if (!normalized.startsWith("/")) {
+            String relativeParent =
+                    root.toPath().relativize(
+                            output.getParentFile().toPath()
+                    ).toString();
+
+            for (String part : relativeParent.split("/")) {
+                if (!part.isEmpty()) {
+                    parts.add(part);
+                }
+            }
         }
 
-        String rootPath = root.getCanonicalPath();
-        String targetPath = resolved.getCanonicalPath();
+        String[] targetParts = normalized.split("/");
 
-        if (!targetPath.equals(rootPath)
-                && !targetPath.startsWith(
-                        rootPath + File.separator
-                )) {
-            throw new IOException(
-                    "Link fora do RootFS: " + target
-            );
+        for (String part : targetParts) {
+            if (part.isEmpty() || ".".equals(part)) {
+                continue;
+            }
+
+            if ("..".equals(part)) {
+                if (parts.isEmpty()) {
+                    throw new IOException(
+                            "Link fora do RootFS: " + target
+                    );
+                }
+
+                parts.remove(parts.size() - 1);
+            } else {
+                parts.add(part);
+            }
         }
     }
 
@@ -501,7 +587,10 @@ public final class RootfsInstaller {
             );
         } catch (ErrnoException e) {
             throw new IOException(
-                    "Erro ao criar link: " + output,
+                    "Erro criando link simbólico: "
+                            + output
+                            + " | "
+                            + e.getMessage(),
                     e
             );
         }
@@ -519,13 +608,83 @@ public final class RootfsInstaller {
             );
         } catch (ErrnoException e) {
             throw new IOException(
-                    "Erro ao definir permissões: " + file,
+                    "Erro definindo permissões: " + file,
                     e
             );
         }
     }
 
-    private void validate(File rootfs) throws IOException {
+    private boolean existsNoFollow(File file) {
+        try {
+            Os.lstat(file.getAbsolutePath());
+            return true;
+        } catch (ErrnoException e) {
+            return false;
+        }
+    }
+
+    private void deleteDirectory(File file)
+            throws IOException {
+
+        if (file == null) {
+            return;
+        }
+
+        final StructStat stat;
+
+        try {
+            stat = Os.lstat(file.getAbsolutePath());
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.ENOENT) {
+                return;
+            }
+
+            throw new IOException(
+                    "Não foi possível verificar: "
+                            + file
+                            + " | "
+                            + e.getMessage(),
+                    e
+            );
+        }
+
+        try {
+            if (OsConstants.S_ISDIR(stat.st_mode)) {
+
+                File[] children = file.listFiles();
+
+                if (children == null) {
+                    throw new IOException(
+                            "Não foi possível listar: " + file
+                    );
+                }
+
+                for (File child : children) {
+                    checkCancelled();
+                    deleteDirectory(child);
+                }
+
+                Os.rmdir(file.getAbsolutePath());
+
+            } else {
+                // Arquivos e links simbólicos.
+                // Não segue o destino dos links.
+                Os.unlink(file.getAbsolutePath());
+            }
+
+        } catch (ErrnoException e) {
+            throw new IOException(
+                    "Não foi possível apagar: "
+                            + file
+                            + " | "
+                            + e.getMessage(),
+                    e
+            );
+        }
+    }
+
+    private void validate(File rootfs)
+            throws IOException {
 
         File env = new File(rootfs, "usr/bin/env");
         File shell = new File(rootfs, "bin/sh");
@@ -551,43 +710,6 @@ public final class RootfsInstaller {
                     "Permissão de execução ausente: /usr/bin/env"
             );
         }
-    }
-
-    private void deleteDirectory(
-            File file
-    ) throws IOException {
-
-        if (file == null || !file.exists() && !isSymlink(file)) {
-            return;
-        }
-
-        if (file.isDirectory() && !isSymlink(file)) {
-            File[] children = file.listFiles();
-
-            if (children != null) {
-                for (File child : children) {
-                    deleteDirectory(child);
-                }
-            }
-        }
-
-        if (!file.delete()) {
-            throw new IOException(
-                    "Não foi possível apagar: " + file
-            );
-        }
-    }
-
-    private boolean isSymlink(File file) throws IOException {
-
-        if (file == null) {
-            return false;
-        }
-
-        File absolute = file.getAbsoluteFile();
-        File canonical = file.getCanonicalFile();
-
-        return !canonical.equals(absolute);
     }
 
     private void checkCancelled() throws IOException {
