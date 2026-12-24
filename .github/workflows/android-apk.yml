@@ -6,22 +6,12 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "app/**"
-      - "build.gradle"
-      - "settings.gradle"
-      - "gradle.properties"
-      - ".github/workflows/android-apk.yml"
   pull_request:
     branches:
       - main
 
 permissions:
   contents: read
-
-concurrency:
-  group: pocketx86-android-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build-apk:
@@ -41,38 +31,33 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android dependencies
-        run: |
-          sdkmanager --install \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
-            "cmake;3.22.1" \
-            "ndk;26.1.10909125"
+        with:
+          packages: |
+            platforms;android-34
+            build-tools;34.0.0
+            cmake;3.22.1
+            ndk;26.1.10909125
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - name: Check project files
+      - name: Validate project
         run: |
           test -f settings.gradle
           test -f build.gradle
           test -f app/build.gradle
           test -f app/src/main/AndroidManifest.xml
-          echo "PocketX86 project structure OK"
 
       - name: Build Debug APK
         run: |
-          gradle --no-daemon \
-            :app:assembleDebug
+          gradle --no-daemon :app:assembleDebug
 
       - name: Verify APK
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
-          echo "APK generated successfully"
           ls -lh "$APK"
 
       - name: Upload APK
