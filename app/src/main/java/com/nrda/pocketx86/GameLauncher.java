@@ -51,28 +51,15 @@ public final class GameLauncher {
         );
     }
 
-    /**
-     * Localiza o executável PRoot ARM64.
-     * O arquivo é empacotado como libproot.so,
-     * mas seu conteúdo precisa ser um executável PRoot.
-     */
     private File getProot() {
-        File proot = new File(
+        return new File(
                 context.getApplicationInfo().nativeLibraryDir,
                 "libproot.so"
         );
-
-        if (!proot.isFile() || !proot.canExecute()) {
-            return null;
-        }
-
-        return proot;
     }
 
-    /**
-     * Diretório temporário utilizado pelo PRoot.
-     */
     private File getProotTmpDir() throws IOException {
+
         File dir = new File(
                 context.getCacheDir(),
                 "proot-tmp"
@@ -80,13 +67,15 @@ public final class GameLauncher {
 
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IOException(
-                    "Não foi possível criar PROOT_TMP_DIR."
+                    "Não foi possível criar PROOT_TMP_DIR: "
+                    + dir.getAbsolutePath()
             );
         }
 
-        if (!dir.isDirectory()) {
+        if (!dir.isDirectory() || !dir.canWrite()) {
             throw new IOException(
-                    "PROOT_TMP_DIR inválido."
+                    "PROOT_TMP_DIR não pode ser utilizado: "
+                    + dir.getAbsolutePath()
             );
         }
 
@@ -99,13 +88,21 @@ public final class GameLauncher {
 
         File proot = getProot();
 
-        if (proot == null) {
+        if (!proot.isFile()) {
             throw new IOException(
-                    "PRoot ARM64 não encontrado em nativeLibraryDir."
+                    "PRoot não encontrado: "
+                    + proot.getAbsolutePath()
             );
         }
 
-        File tmpDir = getProotTmpDir();
+        if (!proot.canExecute()) {
+            throw new IOException(
+                    "PRoot sem permissão de execução: "
+                    + proot.getAbsolutePath()
+            );
+        }
+
+        File tmp = getProotTmpDir();
 
         env.put(
                 "POCKETX86_PROOT",
@@ -114,13 +111,10 @@ public final class GameLauncher {
 
         env.put(
                 "PROOT_TMP_DIR",
-                tmpDir.getAbsolutePath()
+                tmp.getAbsolutePath()
         );
     }
 
-    /**
-     * Verifica se o runtime está instalado.
-     */
     private void validateRuntime() throws IOException {
 
         File home = getHome();
@@ -146,25 +140,23 @@ public final class GameLauncher {
             );
         }
 
-        if (!rootfs.isDirectory() || !env.isFile()) {
+        if (!rootfs.isDirectory()) {
             throw new IOException(
-                    "RootFS Debian não encontrado ou inválido."
+                    "RootFS Debian não encontrado."
             );
         }
 
-        if (getProot() == null) {
+        if (!env.isFile()) {
             throw new IOException(
-                    "PRoot ARM64 ausente ou sem permissão. "
-                    + "Verifique app/src/main/jniLibs/arm64-v8a/libproot.so."
+                    "/usr/bin/env não encontrado no Debian."
             );
         }
 
-        getProotTmpDir();
+        configureProot(
+                new java.util.HashMap<String, String>()
+        );
     }
 
-    /**
-     * Inicia um jogo usando o objeto Game.
-     */
     public Process launch(
             Context ignored,
             Game game
@@ -217,25 +209,10 @@ public final class GameLauncher {
 
         configureProot(env);
 
-        env.put(
-                "POCKETX86_HOME",
-                home.getAbsolutePath()
-        );
-
-        env.put(
-                "POCKETX86_PREFIX",
-                prefix.getAbsolutePath()
-        );
-
-        env.put(
-                "POCKETX86_GAME_DIR",
-                gameDir.getAbsolutePath()
-        );
-
-        env.put(
-                "POCKETX86_GAME_NAME",
-                exe.getName()
-        );
+        env.put("POCKETX86_HOME", home.getAbsolutePath());
+        env.put("POCKETX86_PREFIX", prefix.getAbsolutePath());
+        env.put("POCKETX86_GAME_DIR", gameDir.getAbsolutePath());
+        env.put("POCKETX86_GAME_NAME", exe.getName());
 
         env.put(
                 "POCKETX86_BOX64_PRESET",
@@ -268,7 +245,6 @@ public final class GameLauncher {
 
         if (game.extraEnv != null
                 && !game.extraEnv.trim().isEmpty()) {
-
             env.put(
                     "POCKETX86_EXTRA_ENV",
                     game.extraEnv.trim()
@@ -277,7 +253,6 @@ public final class GameLauncher {
 
         if (game.extraArgs != null
                 && !game.extraArgs.trim().isEmpty()) {
-
             env.put(
                     "POCKETX86_EXTRA_ARGS",
                     game.extraArgs.trim()
@@ -291,9 +266,6 @@ public final class GameLauncher {
         return process;
     }
 
-    /**
-     * Inicia um EXE diretamente.
-     */
     public void launch(
             File exe,
             Callback callback
@@ -321,11 +293,9 @@ public final class GameLauncher {
                 validateRuntime();
 
                 File home = getHome();
-
                 File gameDir = exe.getParentFile();
 
-                if (gameDir == null
-                        || !gameDir.isDirectory()) {
+                if (gameDir == null || !gameDir.isDirectory()) {
                     throw new IOException(
                             "Diretório do jogo inválido."
                     );
@@ -362,25 +332,10 @@ public final class GameLauncher {
 
                 configureProot(env);
 
-                env.put(
-                        "POCKETX86_HOME",
-                        home.getAbsolutePath()
-                );
-
-                env.put(
-                        "POCKETX86_PREFIX",
-                        prefix.getAbsolutePath()
-                );
-
-                env.put(
-                        "POCKETX86_GAME_DIR",
-                        gameDir.getAbsolutePath()
-                );
-
-                env.put(
-                        "POCKETX86_GAME_NAME",
-                        exe.getName()
-                );
+                env.put("POCKETX86_HOME", home.getAbsolutePath());
+                env.put("POCKETX86_PREFIX", prefix.getAbsolutePath());
+                env.put("POCKETX86_GAME_DIR", gameDir.getAbsolutePath());
+                env.put("POCKETX86_GAME_NAME", exe.getName());
 
                 Process process = builder.start();
 
@@ -423,7 +378,6 @@ public final class GameLauncher {
             } catch (InterruptedException e) {
 
                 Thread.currentThread().interrupt();
-
                 stop();
 
                 postError(
@@ -449,7 +403,6 @@ public final class GameLauncher {
         if (game == null
                 || game.exePath == null
                 || game.exePath.trim().isEmpty()) {
-
             throw new IOException("Jogo inválido.");
         }
 
@@ -473,9 +426,7 @@ public final class GameLauncher {
                 "_"
         );
 
-        return safe.isEmpty()
-                ? "default"
-                : safe;
+        return safe.isEmpty() ? "default" : safe;
     }
 
     private void postError(
@@ -497,9 +448,6 @@ public final class GameLauncher {
                 : message;
     }
 
-    /**
-     * Para o processo atual.
-     */
     public void stop() {
 
         Process process = runningProcess;
@@ -510,11 +458,7 @@ public final class GameLauncher {
         }
     }
 
-    /**
-     * Encerra o executor.
-     */
     public void shutdown() {
-
         stop();
         executor.shutdownNow();
     }
