@@ -1,101 +1,53 @@
-
 #!/system/bin/sh
+# PocketX86 - uso: run-exe.sh /caminho/do/jogo.exe
 
-set -eu
+: "${POCKETX86_PROOT:?POCKETX86_PROOT nao definido}"
+: "${POCKETX86_ROOTFS:?POCKETX86_ROOTFS nao definido}"
+: "${POCKETX86_GAME_DIR:?POCKETX86_GAME_DIR nao definido}"
+: "${POCKETX86_GAME_NAME:?POCKETX86_GAME_NAME nao definido}"
+: "${PROOT_TMP_DIR:?PROOT_TMP_DIR nao definido}"
 
-echo "[PocketX86] Iniciando..."
+for f in usr/local/bin/box64 opt/wine/bin/wine64; do
+    if [ ! -f "$POCKETX86_ROOTFS/$f" ]; then
+        echo "ERRO: falta /$f no rootfs"
+        exit 1
+    fi
+done
 
-HOME_DIR="${POCKETX86_HOME:-}"
-ROOTFS="$HOME_DIR/runtime/rootfs"
-PREFIX="${POCKETX86_PREFIX:-$HOME_DIR/prefixes/default}"
-GAME_DIR="${POCKETX86_GAME_DIR:-}"
-GAME_NAME="${POCKETX86_GAME_NAME:-}"
-PROOT="${POCKETX86_PROOT:-}"
-
-# Verificar diretórios
-if [ -z "$HOME_DIR" ] || [ ! -d "$ROOTFS" ]; then
-    echo "[PocketX86] ERRO: RootFS não encontrado."
-    exit 1
-fi
-
-if [ -z "$PROOT" ] || [ ! -f "$PROOT" ]; then
-    echo "[PocketX86] ERRO: PRoot não encontrado."
-    exit 1
-fi
-
-if [ ! -x "$PROOT" ]; then
-    echo "[PocketX86] ERRO: PRoot sem permissão."
-    exit 1
-fi
-
-if [ -z "$GAME_NAME" ] || [ ! -f "$GAME_DIR/$GAME_NAME" ]; then
-    echo "[PocketX86] ERRO: Jogo não encontrado."
-    exit 1
-fi
-
-mkdir -p "$PREFIX"
-
-export PROOT_TMP_DIR="${PROOT_TMP_DIR:-$HOME_DIR/proot-tmp}"
-mkdir -p "$PROOT_TMP_DIR"
-
-echo "[PocketX86] PRoot encontrado."
-echo "[PocketX86] RootFS encontrado."
-echo "[PocketX86] Procurando Box64..."
-
-exec "$PROOT" \
-    --kill-on-exit \
-    -0 \
-    -r "$ROOTFS" \
-    -b /dev \
-    -b /proc \
-    -b /sys \
-    -b "$HOME_DIR:/pocketx86" \
-    -b "$GAME_DIR:/game" \
-    -b "$PREFIX:/prefix" \
+exec "$POCKETX86_PROOT" \
+    --kill-on-exit --link2symlink -0 \
+    -r "$POCKETX86_ROOTFS" \
+    -b /dev -b /proc -b /sys \
+    -b "$PROOT_TMP_DIR:/tmp" \
+    -b "$POCKETX86_GAME_DIR:/game" \
     -w /game \
-    /usr/bin/env \
-    HOME=/root \
-    PATH=/usr/local/bin:/usr/bin:/bin:/pocketx86/bin \
-    WINEPREFIX=/prefix \
-    BOX64_LOG=0 \
+    /usr/bin/env -i \
+        HOME=/root \
+        PATH=/usr/local/bin:/usr/bin:/bin \
+        TMPDIR=/tmp \
+        DISPLAY=127.0.0.1:0 \
+        WINEPREFIX=/root/.wine \
+        BOX64_PATH=/opt/wine/bin \
+        BOX64_LD_LIBRARY_PATH=/opt/wine/lib/wine/x86_64-unix \
+        BOX64_LOG=1 \
+        GAME="/game/$POCKETX86_GAME_NAME" \
     /bin/sh -c '
-        echo "[PocketX86] Verificando Box64..."
+        BOX=/usr/local/bin/box64
+        WINE=/opt/wine/bin/wine64
 
-        BOX64_BIN=""
-
-        for candidate in \
-            /usr/bin/box64 \
-            /usr/local/bin/box64 \
-            /bin/box64 \
-            /pocketx86/bin/box64
-        do
-            if [ -x "$candidate" ] && [ -f "$candidate" ]; then
-                BOX64_BIN="$candidate"
-                break
-            fi
-        done
-
-        if [ -z "$BOX64_BIN" ]; then
-            echo "[PocketX86] ERRO: Box64 não instalado."
-            echo "[PocketX86] Locais verificados:"
-            echo "/usr/bin/box64"
-            echo "/usr/local/bin/box64"
-            echo "/bin/box64"
-            echo "/pocketx86/bin/box64"
-            exit 1
+        # Primeira execucao: cria o prefixo do Wine
+        if [ ! -f "$WINEPREFIX/system.reg" ]; then
+            echo "Criando prefixo do Wine..."
+            "$BOX" "$WINE" wineboot -i || exit 1
+            "$BOX" /opt/wine/bin/wineserver -w
         fi
 
-        echo "[PocketX86] Box64 encontrado: $BOX64_BIN"
-
-        WINE_BIN="$(command -v wine || true)"
-
-        if [ -z "$WINE_BIN" ]; then
-            echo "[PocketX86] ERRO: Wine não encontrado."
-            exit 1
+        # Instala o DXVK (64 bits), se estiver em /opt/dxvk/x64
+        if [ -d /opt/dxvk/x64 ]; then
+            cp -f /opt/dxvk/x64/*.dll "$WINEPREFIX/drive_c/windows/system32/"
+            export WINEDLLOVERRIDES="d3d9,d3d10core,d3d11,dxgi=n,b"
         fi
 
-        echo "[PocketX86] Wine encontrado: $WINE_BIN"
-        echo "[PocketX86] Iniciando jogo..."
-
-        exec "$BOX64_BIN" "$WINE_BIN" "/game/$1"
-    ' pocketx86 "$GAME_NAME"
+        echo "Abrindo $GAME"
+        exec "$BOX" "$WINE" "$GAME"
+    '
