@@ -1,0 +1,77 @@
+
+name: Build PocketX86 RootFS ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "rootfs-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-rootfs:
+    name: Build Debian ARM64 RootFS
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Preparar QEMU ARM64
+        uses: docker/setup-qemu-action@v3
+
+      - name: Baixar Debian ARM64
+        run: |
+          docker pull --platform linux/arm64 debian:trixie-slim
+
+      - name: Criar container Debian
+        run: |
+          docker create \
+            --platform linux/arm64 \
+            --name pocketx86-rootfs \
+            debian:trixie-slim
+
+      - name: Gerar RootFS
+        run: |
+          mkdir -p output
+
+          docker export pocketx86-rootfs \
+            -o output/rootfs-arm64.tar
+
+          gzip -1 output/rootfs-arm64.tar
+
+          mv output/rootfs-arm64.tar.gz \
+            output/PocketX86-rootfs-debian-arm64.tar.gz
+
+      - name: Verificar RootFS
+        run: |
+          set -e
+
+          FILE="output/PocketX86-rootfs-debian-arm64.tar.gz"
+
+          test -s "$FILE"
+
+          gzip -t "$FILE"
+
+          tar -tzf "$FILE" | grep -Eq '(^|/)usr/bin/env$'
+
+          echo "RootFS validado:"
+          ls -lh "$FILE"
+
+      - name: Publicar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rootfs-v1
+          name: PocketX86 Debian ARM64 RootFS
+          body: |
+            Debian Trixie ARM64 RootFS.
+
+            Pacote preparado para integração com PocketX86.
+          files: output/PocketX86-rootfs-debian-arm64.tar.gz
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Limpar container
+        if: always()
+        run: |
+          docker rm -f pocketx86-rootfs || true
