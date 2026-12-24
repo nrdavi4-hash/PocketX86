@@ -1,0 +1,240 @@
+# PocketX86 — Build Runtime Package
+# Baixa PRoot, RootFS/glibc-prefix, Box64, Wine e DXVK
+# e publica como asset de Release (NAO commita no git — pacote grande).
+#
+# Como usar:
+#   1. Copie este arquivo para: .github/workflows/build-runtime.yml
+#   2. Actions → "Build Runtime" → Run workflow
+#   3. Ao terminar, baixe o asset na aba Releases
+#   4. No aparelho, extraia em files/pocketx86/ (ou use o instalador do app)
+
+name: Build Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      wine_version:
+        description: "Wine asset name (Box64Droid release alpha)"
+        required: true
+        default: "wine-9.13-glibc-amd64-wow64.tar.xz"
+      include_dxvk:
+        description: "Incluir DXVK"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  # Fontes conhecidas (atualize se os releases mudarem)
+  PROOT_URL: "https://github.com/ahmed-alnassif/proot/releases/download/v26.10.08-a179d3e/proot-aarch64.zip"
+  GLIBC_PREFIX_URL: "https://github.com/Ilya114/Box64Droid/releases/download/alpha/glibc-prefix.tar.xz"
+  BOX64DROID_WINE_BASE: "https://github.com/Ilya114/Box64Droid/releases/download/alpha"
+  DXVK_URL: "https://github.com/doitsujin/dxvk/releases/download/v2.6.1/dxvk-2.6.1.tar.gz"
+
+jobs:
+  build-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Preparar pastas
+        run: |
+          mkdir -p runtime-pack/runtime/bin
+          mkdir -p runtime-pack/runtime/rootfs
+          mkdir -p runtime-pack/dxvk
+          mkdir -p runtime-pack/vkd3d
+          mkdir -p runtime-pack/prefixes/default
+          mkdir -p runtime-pack/scripts
+          mkdir -p downloads
+
+      - name: Baixar PRoot (aarch64)
+        run: |
+          echo "==> PRoot"
+          curl -L --fail --retry 3 -o downloads/proot-aarch64.zip "$PROOT_URL"
+          unzip -o downloads/proot-aarch64.zip -d downloads/proot
+          # Estrutura do zip: proot + loader/
+          if [ -f downloads/proot/proot ]; then
+            cp downloads/proot/proot runtime-pack/runtime/bin/proot
+          else
+            find downloads/proot -type f -name 'proot' -exec cp {} runtime-pack/runtime/bin/proot \;
+          fi
+          chmod +x runtime-pack/runtime/bin/proot
+          # Copiar loaders se existirem
+          if [ -d downloads/proot/loader ]; then
+            mkdir -p runtime-pack/runtime/bin/loader
+            cp -a downloads/proot/loader/* runtime-pack/runtime/bin/loader/ || true
+          fi
+          ls -lh runtime-pack/runtime/bin/
+
+      - name: Baixar glibc-prefix (RootFS + Box64)
+        run: |
+          echo "==> glibc-prefix (~572 MB) — pode demorar"
+          curl -L --fail --retry 3 -o downloads/glibc-prefix.tar.xz "$GLIBC_PREFIX_URL"
+          ls -lh downloads/glibc-prefix.tar.xz
+          echo "==> Extraindo RootFS..."
+          # Extrai direto para runtime/rootfs
+          tar -xJf downloads/glibc-prefix.tar.xz -C runtime-pack/runtime/rootfs --strip-components=0 2>/dev/null \
+            || tar -xJf downloads/glibc-prefix.tar.xz -C runtime-pack/runtime/
+          # Normaliza layout: queremos runtime/rootfs/...
+          if [ ! -f runtime-pack/runtime/rootfs/usr/bin/env ] && [ -d runtime-pack/runtime/glibc-prefix ]; then
+            mv runtime-pack/runtime/glibc-prefix runtime-pack/runtime/rootfs
+          fi
+          # Alguns pacotes extraem como uma pasta unica
+          if [ ! -f runtime-pack/runtime/rootfs/usr/bin/env ]; then
+            TOP=$(find runtime-pack/runtime -maxdepth 2 -type d -name 'usr' | head -1)
+            if [ -n "$TOP" ]; then
+              PARENT=$(dirname "$TOP")
+              if [ "$PARENT" != "runtime-pack/runtime/rootfs" ]; then
+                mkdir -p runtime-pack/runtime/rootfs
+                cp -a "$PARENT"/. runtime-pack/runtime/rootfs/
+              fi
+            fi
+          fi
+          echo "==> Verificando RootFS"
+          ls runtime-pack/runtime/rootfs/usr/bin/ 2>/dev/null | head -20 || echo "AVISO: layout do rootfs pode precisar ajuste manual"
+          # Box64 costuma estar em usr/local/bin ou usr/bin
+          find runtime-pack/runtime/rootfs -name 'box64' -type f 2>/dev/null | head -5
+
+      - name: Baixar Wine (x86_64 wow64 — roda via Box64)
+        run: |
+          WINE_FILE="${{ github.event.inputs.wine_version }}"
+          echo "==> Wine: $WINE_FILE"
+          curl -L --fail --retry 3 -o "downloads/$WINE_FILE" \
+            "$BOX64DROID_WINE_BASE/$WINE_FILE"
+          mkdir -p downloads/wine
+          tar -xJf "downloads/$WINE_FILE" -C downloads/wine
+          # Normaliza para rootfs/opt/wine
+          mkdir -p runtime-pack/runtime/rootfs/opt/wine
+          # Procura a pasta que contem bin/wine
+          WINE_ROOT=$(find downloads/wine -type f -name 'wine' -path '*/bin/wine' | head -1 | xargs dirname | xargs dirname)
+          if [ -z "$WINE_ROOT" ]; then
+            WINE_ROOT=$(find downloads/wine -type f -name 'wine64' | head -1 | xargs dirname | xargs dirname)
+          fi
+          if [ -n "$WINE_ROOT" ]; then
+            cp -a "$WINE_ROOT"/. runtime-pack/runtime/rootfs/opt/wine/
+          else
+            cp -a downloads/wine/. runtime-pack/runtime/rootfs/opt/wine/
+          fi
+          ls -la runtime-pack/runtime/rootfs/opt/wine/bin/ 2>/dev/null || ls -la runtime-pack/runtime/rootfs/opt/wine/ | head
+
+      - name: Baixar DXVK
+        if: ${{ github.event.inputs.include_dxvk == 'true' }}
+        run: |
+          echo "==> DXVK"
+          curl -L --fail --retry 3 -o downloads/dxvk.tar.gz "$DXVK_URL"
+          mkdir -p downloads/dxvk
+          tar -xzf downloads/dxvk.tar.gz -C downloads/dxvk
+          # Estrutura dxvk-x.y.z/x64/*.dll
+          DXVK_DIR=$(find downloads/dxvk -type d -name 'x64' | head -1)
+          if [ -n "$DXVK_DIR" ]; then
+            mkdir -p runtime-pack/dxvk/x64
+            cp -a "$DXVK_DIR"/*.dll runtime-pack/dxvk/x64/
+          fi
+          ls -la runtime-pack/dxvk/x64/ 2>/dev/null || echo "DXVK nao encontrado no archive"
+
+      - name: Copiar scripts do projeto
+        run: |
+          if [ -d app/src/main/assets/pocketx86/scripts ]; then
+            cp -a app/src/main/assets/pocketx86/scripts/* runtime-pack/scripts/ || true
+          fi
+          if [ -d scripts ]; then
+            cp -a scripts/*.sh runtime-pack/scripts/ 2>/dev/null || true
+          fi
+          chmod +x runtime-pack/scripts/*.sh 2>/dev/null || true
+
+      - name: Gerar manifesto e README do pacote
+        run: |
+          cat > runtime-pack/RUNTIME-README.txt << 'EOF'
+          PocketX86 Runtime Package
+          =========================
+
+          Extraia o conteudo deste arquivo em:
+
+            Android/data/com.nrda.pocketx86/files/pocketx86/
+            (ou no storage privado do app: files/pocketx86/)
+
+          Layout final esperado:
+
+            pocketx86/
+              runtime/
+                bin/proot
+                rootfs/          (glibc ARM64 + box64)
+                  opt/wine/      (Wine x86_64)
+              dxvk/x64/*.dll
+              prefixes/default/
+              scripts/
+              games/
+
+          Depois abra o app e confira o status do runtime (toque no texto de status).
+
+          AVISOS:
+          - Mali-G57 tem suporte Vulkan limitado; DXVK pode falhar.
+          - Nem todos os jogos rodam.
+          - Este pacote e experimental e montado automaticamente.
+          EOF
+
+          {
+            echo "PocketX86 Runtime Manifest"
+            echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Wine input: ${{ github.event.inputs.wine_version }}"
+            echo ""
+            echo "=== proot ==="
+            ls -lh runtime-pack/runtime/bin/proot 2>/dev/null || echo "MISSING"
+            echo ""
+            echo "=== box64 ==="
+            find runtime-pack/runtime/rootfs -name 'box64' -type f 2>/dev/null | head -5 || echo "MISSING"
+            echo ""
+            echo "=== wine ==="
+            ls runtime-pack/runtime/rootfs/opt/wine/bin/ 2>/dev/null | head || echo "MISSING"
+            echo ""
+            echo "=== dxvk ==="
+            ls runtime-pack/dxvk/x64/ 2>/dev/null | head || echo "none"
+            echo ""
+            echo "=== tamanho ==="
+            du -sh runtime-pack
+          } | tee runtime-pack/MANIFEST.txt
+
+      - name: Empacotar
+        run: |
+          cd runtime-pack
+          tar -cJf ../pocketx86-runtime.tar.xz .
+          cd ..
+          ls -lh pocketx86-runtime.tar.xz
+
+      - name: Upload artifact (Actions)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocketx86-runtime
+          path: pocketx86-runtime.tar.xz
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publicar Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: runtime-${{ github.run_number }}
+          name: Runtime build #${{ github.run_number }}
+          body: |
+            Pacote de runtime do PocketX86 gerado automaticamente.
+
+            **Conteudo**
+            - PRoot aarch64
+            - glibc-prefix (RootFS + Box64) — Box64Droid
+            - Wine: `${{ github.event.inputs.wine_version }}`
+            - DXVK: ${{ github.event.inputs.include_dxvk }}
+
+            **Como instalar**
+            1. Baixe `pocketx86-runtime.tar.xz`
+            2. Extraia em `files/pocketx86/` do app
+            3. Abra o PocketX86 e confira o status do runtime
+
+            **Aviso:** experimental. Mali-G57 pode ter problemas com DXVK.
+          files: pocketx86-runtime.tar.xz
+          draft: false
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
