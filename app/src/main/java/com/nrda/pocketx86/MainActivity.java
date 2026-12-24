@@ -105,7 +105,7 @@ public class MainActivity extends Activity {
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button addBtn = makeButton("＋ Adicionar EXE", 0xFF238636);
+        Button addBtn = makeButton("＋ EXE", 0xFF238636);
         addBtn.setOnClickListener(v -> pickExe());
         actions.addView(addBtn, new LinearLayout.LayoutParams(0, -2, 1));
 
@@ -113,6 +113,11 @@ public class MainActivity extends Activity {
         playButton.setEnabled(false);
         playButton.setOnClickListener(v -> launchSelected());
         actions.addView(playButton, new LinearLayout.LayoutParams(0, -2, 1));
+
+        Button settingsBtn = makeButton("⚙", 0xFF21262D);
+        settingsBtn.setOnClickListener(v ->
+                startActivity(new Intent(this, SettingsActivity.class)));
+        actions.addView(settingsBtn, new LinearLayout.LayoutParams(0, -2, 0.45f));
 
         root.addView(actions);
 
@@ -394,25 +399,16 @@ public class MainActivity extends Activity {
     }
 
     private void checkRuntimeStatus() {
-        File home = new File(getFilesDir(), "pocketx86");
-        File rootfsA = new File(home, "runtime/rootfs/usr/bin/env");
-        File rootfsB = new File(home, "rootfs/usr/bin/env");
-        File prootA = new File(home, "runtime/bin/proot");
-        File prootB = new File(home, "bin/proot");
-
-        boolean hasRootfs = rootfsA.isFile() || rootfsB.isFile();
-        boolean hasProot = prootA.canExecute() || prootB.canExecute();
-
-        if (hasRootfs && hasProot) {
-            runtimeStatus.setText("● Runtime detectado — pronto para tentar rodar jogos");
-            runtimeStatus.setTextColor(0xFF3FB950);
-        } else if (hasRootfs || hasProot) {
-            runtimeStatus.setText("◐ Runtime incompleto — falta RootFS ou PRoot");
-            runtimeStatus.setTextColor(0xFFF0883E);
-        } else {
-            runtimeStatus.setText("○ Runtime não instalado — o app só gerencia a biblioteca por enquanto");
-            runtimeStatus.setTextColor(0xFFF85149);
-        }
+        RuntimeStatus rs = new RuntimeStatus(this);
+        runtimeStatus.setText(rs.shortStatus());
+        runtimeStatus.setTextColor(rs.statusColor());
+        // Toque no status mostra relatório detalhado
+        runtimeStatus.setOnClickListener(v ->
+                new AlertDialog.Builder(this)
+                        .setTitle("Status do Runtime")
+                        .setMessage(rs.detailedReport())
+                        .setPositiveButton("OK", null)
+                        .show());
     }
 
     private String getFileName(Uri uri) {
