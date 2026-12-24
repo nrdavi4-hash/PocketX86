@@ -17,7 +17,8 @@ public final class RuntimeInstaller {
             "run-exe.sh",
             "check-runtime.sh",
             "create-prefix.sh",
-            "install-graphics.sh"
+            "install-graphics.sh",
+            "install-rootfs.sh"
     };
 
     public static File installScripts(Context context)
@@ -28,18 +29,27 @@ public final class RuntimeInstaller {
                 "pocketx86"
         );
 
+        File runtime = new File(home, "runtime");
+
         File scripts = new File(home, "scripts");
 
-        if (!scripts.exists() && !scripts.mkdirs()) {
-            throw new IOException(
-                    "Não foi possível criar a pasta scripts."
-            );
-        }
+        File[] directories = {
+                scripts,
+                new File(runtime, "bin"),
+                new File(runtime, "rootfs"),
+                new File(home, "games"),
+                new File(home, "prefixes/default"),
+                new File(home, "dxvk/x64"),
+                new File(home, "vkd3d/x64")
+        };
 
-        new File(home, "games").mkdirs();
-        new File(home, "prefixes/default").mkdirs();
-        new File(home, "dxvk/x64").mkdirs();
-        new File(home, "vkd3d/x64").mkdirs();
+        for (File directory : directories) {
+            if (!directory.exists() && !directory.mkdirs()) {
+                throw new IOException(
+                        "Falha criando diretório: " + directory
+                );
+            }
+        }
 
         for (String name : SCRIPTS) {
 
@@ -55,7 +65,7 @@ public final class RuntimeInstaller {
                     && !target.canExecute()) {
 
                 throw new IOException(
-                        "Não foi possível liberar execução: " + name
+                        "Falha ao liberar execução: " + name
                 );
             }
         }
