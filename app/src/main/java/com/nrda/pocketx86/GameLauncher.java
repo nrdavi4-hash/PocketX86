@@ -35,7 +35,6 @@ public final class GameLauncher {
     private volatile Process runningProcess;
 
     public GameLauncher(Context context) {
-
         if (context == null) {
             throw new IllegalArgumentException(
                     "Context não pode ser nulo."
@@ -46,7 +45,6 @@ public final class GameLauncher {
     }
 
     private File getHome() {
-
         return new File(
                 context.getFilesDir(),
                 "pocketx86"
@@ -54,28 +52,70 @@ public final class GameLauncher {
     }
 
     /**
-     * Procura o binário PRoot ARM64.
+     * Localiza o executável PRoot ARM64.
+     * O arquivo é empacotado como libproot.so,
+     * mas seu conteúdo precisa ser um executável PRoot.
      */
     private File getProot() {
-
         File proot = new File(
-                getHome(),
-                "runtime/bin/proot"
+                context.getApplicationInfo().nativeLibraryDir,
+                "libproot.so"
         );
 
-        if (!proot.isFile()) {
-            return null;
-        }
-
-        if (!proot.canExecute()) {
-            proot.setExecutable(true, true);
-        }
-
-        if (!proot.canExecute()) {
+        if (!proot.isFile() || !proot.canExecute()) {
             return null;
         }
 
         return proot;
+    }
+
+    /**
+     * Diretório temporário utilizado pelo PRoot.
+     */
+    private File getProotTmpDir() throws IOException {
+        File dir = new File(
+                context.getCacheDir(),
+                "proot-tmp"
+        );
+
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException(
+                    "Não foi possível criar PROOT_TMP_DIR."
+            );
+        }
+
+        if (!dir.isDirectory()) {
+            throw new IOException(
+                    "PROOT_TMP_DIR inválido."
+            );
+        }
+
+        return dir;
+    }
+
+    private void configureProot(
+            Map<String, String> env
+    ) throws IOException {
+
+        File proot = getProot();
+
+        if (proot == null) {
+            throw new IOException(
+                    "PRoot ARM64 não encontrado em nativeLibraryDir."
+            );
+        }
+
+        File tmpDir = getProotTmpDir();
+
+        env.put(
+                "POCKETX86_PROOT",
+                proot.getAbsolutePath()
+        );
+
+        env.put(
+                "PROOT_TMP_DIR",
+                tmpDir.getAbsolutePath()
+        );
     }
 
     /**
@@ -112,15 +152,14 @@ public final class GameLauncher {
             );
         }
 
-        File proot = getProot();
-
-        if (proot == null) {
+        if (getProot() == null) {
             throw new IOException(
                     "PRoot ARM64 ausente ou sem permissão. "
-                    + "Instale o binário em "
-                    + "assets/pocketx86/bin/proot."
+                    + "Verifique app/src/main/jniLibs/arm64-v8a/libproot.so."
             );
         }
+
+        getProotTmpDir();
     }
 
     /**
@@ -137,7 +176,6 @@ public final class GameLauncher {
         File home = getHome();
 
         File exe = new File(game.exePath);
-
         File gameDir = exe.getParentFile();
 
         if (gameDir == null) {
@@ -177,6 +215,8 @@ public final class GameLauncher {
         Map<String, String> env =
                 builder.environment();
 
+        configureProot(env);
+
         env.put(
                 "POCKETX86_HOME",
                 home.getAbsolutePath()
@@ -195,11 +235,6 @@ public final class GameLauncher {
         env.put(
                 "POCKETX86_GAME_NAME",
                 exe.getName()
-        );
-
-        env.put(
-                "POCKETX86_PROOT",
-                getProot().getAbsolutePath()
         );
 
         env.put(
@@ -269,10 +304,7 @@ public final class GameLauncher {
         }
 
         if (exe == null) {
-            postError(
-                    callback,
-                    "Arquivo EXE inválido."
-            );
+            postError(callback, "Arquivo EXE inválido.");
             return;
         }
 
@@ -294,7 +326,6 @@ public final class GameLauncher {
 
                 if (gameDir == null
                         || !gameDir.isDirectory()) {
-
                     throw new IOException(
                             "Diretório do jogo inválido."
                     );
@@ -329,6 +360,8 @@ public final class GameLauncher {
                 Map<String, String> env =
                         builder.environment();
 
+                configureProot(env);
+
                 env.put(
                         "POCKETX86_HOME",
                         home.getAbsolutePath()
@@ -347,11 +380,6 @@ public final class GameLauncher {
                 env.put(
                         "POCKETX86_GAME_NAME",
                         exe.getName()
-                );
-
-                env.put(
-                        "POCKETX86_PROOT",
-                        getProot().getAbsolutePath()
                 );
 
                 Process process = builder.start();
@@ -376,7 +404,6 @@ public final class GameLauncher {
                     String line;
 
                     while ((line = reader.readLine()) != null) {
-
                         final String output = line;
 
                         mainHandler.post(() ->
@@ -416,9 +443,6 @@ public final class GameLauncher {
         });
     }
 
-    /**
-     * Valida o arquivo EXE.
-     */
     private void validateGame(Game game)
             throws IOException {
 
@@ -426,9 +450,7 @@ public final class GameLauncher {
                 || game.exePath == null
                 || game.exePath.trim().isEmpty()) {
 
-            throw new IOException(
-                    "Jogo inválido."
-            );
+            throw new IOException("Jogo inválido.");
         }
 
         File exe = new File(game.exePath);
@@ -440,9 +462,6 @@ public final class GameLauncher {
         }
     }
 
-    /**
-     * Evita nomes inválidos para prefixos Wine.
-     */
     private String safePrefix(String name) {
 
         if (name == null || name.trim().isEmpty()) {
@@ -463,7 +482,6 @@ public final class GameLauncher {
             Callback callback,
             String message
     ) {
-
         mainHandler.post(() ->
                 callback.onError(message)
         );
@@ -487,9 +505,7 @@ public final class GameLauncher {
         Process process = runningProcess;
 
         if (process != null) {
-
             process.destroy();
-
             runningProcess = null;
         }
     }
@@ -500,7 +516,6 @@ public final class GameLauncher {
     public void shutdown() {
 
         stop();
-
         executor.shutdownNow();
     }
 }
