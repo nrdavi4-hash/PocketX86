@@ -1,19 +1,17 @@
+
 #!/system/bin/sh
-set -eu
 
-APP_HOME="${POCKETX86_HOME:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
-ROOTFS="${POCKETX86_ROOTFS:-$APP_HOME/rootfs}"
-PREFIX="${WINEPREFIX:-$APP_HOME/prefixes/default}"
-BOX64="${BOX64:-$APP_HOME/bin/box64}"
-BOX86="${BOX86:-$APP_HOME/bin/box86}"
-WINE="${WINE:-$APP_HOME/wine/bin/wine}"
+POCKETX86_HOME="${POCKETX86_HOME:-$HOME/pocketx86}"
 
-log() { printf '[PocketX86] %s\n' "$*"; }
-fail() { printf '[PocketX86] ERRO: %s\n' "$*" >&2; exit 1; }
+ROOTFS="$POCKETX86_HOME/runtime/rootfs"
+BIN="$POCKETX86_HOME/runtime/bin"
+WINE="$ROOTFS/opt/wine/bin/wine"
+BOX64="$ROOTFS/usr/bin/box64"
+PROOT="$BIN/proot"
 
-require_file() {
-  [ -f "$1" ] || fail "Arquivo não encontrado: $1"
-}
-require_exec() {
-  [ -x "$1" ] || fail "Binário ausente ou sem permissão de execução: $1"
-}
+export POCKETX86_HOME ROOTFS BIN WINE BOX64 PROOT
+
+GAME_DIR="$POCKETX86_HOME/games"
+PREFIX_DIR="$POCKETX86_HOME/prefixes/default"
+
+mkdir -p "$GAME_DIR" "$PREFIX_DIR"
