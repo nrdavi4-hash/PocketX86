@@ -1,0 +1,15 @@
+[submodule "third_party/box64"]
+	path = third_party/box64
+	url = https://github.com/ptitSeb/box64.git
+[submodule "third_party/box86"]
+	path = third_party/box86
+	url = https://github.com/ptitSeb/box86.git
+[submodule "third_party/dxvk"]
+	path = third_party/dxvk
+	url = https://github.com/doitsujin/dxvk.git
+[submodule "third_party/vkd3d-proton"]
+	path = third_party/vkd3d-proton
+	url = https://github.com/HansKristian-Work/vkd3d-proton.git
+[submodule "third_party/wine"]
+	path = third_party/wine
+	url = https://github.com/wine-mirror/wine.git
