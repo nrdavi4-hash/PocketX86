@@ -1,34 +1,25 @@
-
 #!/system/bin/sh
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+set -u
+SCRIPT_DIR="$(dirname "$0")"
 . "$SCRIPT_DIR/common.sh"
 
-require_file "$PROOT"
-require_file "$ROOTFS/usr/bin/env"
-require_file "$ROOTFS/usr/bin/box64"
-require_file "$ROOTFS/opt/wine/bin/wine"
+PREFIX="${1:-$POCKETX86_HOME/prefixes/default}"
+mkdir -p "$PREFIX" || px_fail "Não foi possível criar prefixo: $PREFIX"
 
-mkdir -p "$PREFIX_DIR"
+# O prefixo do host é montado no RootFS em /mnt/prefix.
+mkdir -p "$PX_ROOTFS/mnt"
+echo "[PocketX86] Inicializando prefixo: $PREFIX"
 
-log "Inicializando prefixo Wine..."
-
-"$PROOT" \
-    -0 \
-    -r "$ROOTFS" \
-    -b /dev \
-    -b /proc \
-    -b /sys \
-    -b "$PREFIX_DIR:/prefix" \
+"$PX_PROOT" -0 -r "$PX_ROOTFS" \
+    -b /dev -b /proc \
+    -b "$PREFIX:/mnt/prefix" \
     /usr/bin/env \
     HOME=/root \
-    WINEPREFIX=/prefix \
-    BOX64_LOG=0 \
-    /usr/bin/box64 \
-    /opt/wine/bin/wineboot -u
+    WINEPREFIX=/mnt/prefix \
+    WINEARCH=win64 \
+    "$PX_BOX64_GUEST" "$PX_WINE_GUEST" \
+    wineboot -u
 
-STATUS=$?
-
-[ "$STATUS" -eq 0 ] || fail "Falha ao inicializar prefixo Wine."
-
-log "Inicializacao do prefixo concluida."
+status=$?
+[ "$status" -eq 0 ] || px_fail "wineboot falhou (código $status)"
+echo "[OK] Prefixo inicializado."

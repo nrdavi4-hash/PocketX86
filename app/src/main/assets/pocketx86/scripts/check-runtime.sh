@@ -1,31 +1,26 @@
-
 #!/system/bin/sh
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+set -u
+SCRIPT_DIR="$(dirname "$0")"
 . "$SCRIPT_DIR/common.sh"
 
-echo "===== POCKETX86 DIAGNOSTICO ====="
+echo "=== PocketX86 Runtime ==="
+echo "PRoot:  $PX_PROOT"
+echo "RootFS: $PX_ROOTFS"
+echo "Box64:  $PX_BOX64_GUEST"
+echo "Wine:   $PX_WINE_GUEST"
 
-echo "Diretorio: $POCKETX86_HOME"
+for path in \
+    "$PX_ROOTFS/lib" \
+    "$PX_ROOTFS/usr/lib" \
+    "$PX_ROOTFS/opt/wine"
+do
+    if [ -d "$path" ]; then
+        echo "[OK] $path"
+    else
+        echo "[AVISO] Diretório não encontrado: $path"
+    fi
+done
 
-[ -x "$PROOT" ] \
-    && echo "[OK] PRoot encontrado" \
-    || echo "[FALTA] PRoot: $PROOT"
-
-[ -x "$ROOTFS/usr/bin/env" ] \
-    && echo "[OK] RootFS ARM64 encontrado" \
-    || echo "[FALTA] RootFS ARM64"
-
-[ -x "$ROOTFS/usr/bin/box64" ] \
-    && echo "[OK] Box64 encontrado" \
-    || echo "[FALTA] Box64"
-
-[ -x "$ROOTFS/opt/wine/bin/wine" ] \
-    && echo "[OK] Wine encontrado" \
-    || echo "[FALTA] Wine"
-
-[ -d "$PREFIX_DIR" ] \
-    && echo "[OK] Pasta de prefixo encontrada" \
-    || echo "[FALTA] Pasta de prefixo"
-
-echo "===== FIM DO DIAGNOSTICO ====="
+echo
+echo "Verificação estrutural concluída."
+echo "Isso não confirma compatibilidade Vulkan nem execução de jogos."
