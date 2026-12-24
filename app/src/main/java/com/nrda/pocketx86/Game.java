@@ -1,3 +1,4 @@
+
 package com.nrda.pocketx86;
 
 import org.json.JSONException;
@@ -6,106 +7,187 @@ import org.json.JSONObject;
 import java.io.File;
 import java.util.UUID;
 
-/**
- * Representa um jogo Windows registrado na biblioteca local.
- * Inspirado no modelo de containers/jogos do Winlator e Game Hub.
- */
 public class Game {
 
     public enum Box64Preset {
-        PERFORMANCE("Performance"),
-        STABILITY("Stability"),
-        COMPATIBILITY("Compatibility");
-
-        public final String label;
-        Box64Preset(String label) { this.label = label; }
+        PERFORMANCE,
+        STABILITY,
+        COMPATIBILITY
     }
 
     public enum GraphicsBackend {
-        WINE_D3D("WineD3D"),
-        DXVK("DXVK"),
-        VKD3D("VKD3D");
-
-        public final String label;
-        GraphicsBackend(String label) { this.label = label; }
+        WINE_D3D,
+        DXVK,
+        VKD3D
     }
 
     public final String id;
+
     public String name;
-    public String exePath;          // caminho absoluto do .exe no armazenamento privado
-    public String workingDir;       // pasta do jogo (para DLLs e dados)
-    public String prefixName;       // nome do prefixo Wine (container)
+    public String exePath;
+    public String workingDir;
+    public String prefixName;
+
     public Box64Preset box64Preset;
     public GraphicsBackend graphicsBackend;
-    public int resolutionWidth;     // 0 = nativo
+
+    public int resolutionWidth;
     public int resolutionHeight;
+
     public boolean forceFullscreen;
-    public String extraEnv;         // variáveis extras no formato KEY=VALUE;KEY2=VALUE2
-    public String extraArgs;        // argumentos de linha de comando
+
+    public String extraEnv;
+    public String extraArgs;
+
     public long lastPlayed;
     public String notes;
 
     public Game(String name, String exePath) {
+
         this.id = UUID.randomUUID().toString();
+
         this.name = name;
         this.exePath = exePath;
-        this.workingDir = new File(exePath).getParent();
+
+        File executable = new File(exePath);
+
+        this.workingDir = executable.getParent();
+
         this.prefixName = "default";
+
         this.box64Preset = Box64Preset.PERFORMANCE;
-        this.graphicsBackend = GraphicsBackend.DXVK;
+
+        this.graphicsBackend = GraphicsBackend.WINE_D3D;
+
         this.resolutionWidth = 0;
         this.resolutionHeight = 0;
+
         this.forceFullscreen = false;
+
         this.extraEnv = "";
         this.extraArgs = "";
+
         this.lastPlayed = 0;
         this.notes = "";
     }
 
-    /** Construtor a partir de JSON (persistência). */
-    public Game(JSONObject o) throws JSONException {
-        this.id = o.optString("id", UUID.randomUUID().toString());
-        this.name = o.optString("name", "Jogo");
-        this.exePath = o.optString("exePath", "");
-        this.workingDir = o.optString("workingDir", "");
-        this.prefixName = o.optString("prefixName", "default");
-        this.box64Preset = Box64Preset.valueOf(
-                o.optString("box64Preset", Box64Preset.PERFORMANCE.name()));
-        this.graphicsBackend = GraphicsBackend.valueOf(
-                o.optString("graphicsBackend", GraphicsBackend.DXVK.name()));
-        this.resolutionWidth = o.optInt("resolutionWidth", 0);
-        this.resolutionHeight = o.optInt("resolutionHeight", 0);
-        this.forceFullscreen = o.optBoolean("forceFullscreen", false);
-        this.extraEnv = o.optString("extraEnv", "");
-        this.extraArgs = o.optString("extraArgs", "");
-        this.lastPlayed = o.optLong("lastPlayed", 0);
-        this.notes = o.optString("notes", "");
+    public Game(JSONObject object) throws JSONException {
+
+        id = object.optString(
+                "id",
+                UUID.randomUUID().toString()
+        );
+
+        name = object.optString("name", "Jogo");
+
+        exePath = object.optString("exePath", "");
+
+        workingDir = object.optString(
+                "workingDir",
+                new File(exePath).getParent()
+        );
+
+        prefixName = object.optString(
+                "prefixName",
+                "default"
+        );
+
+        box64Preset = parseEnum(
+                Box64Preset.class,
+                object.optString("box64Preset"),
+                Box64Preset.PERFORMANCE
+        );
+
+        graphicsBackend = parseEnum(
+                GraphicsBackend.class,
+                object.optString("graphicsBackend"),
+                GraphicsBackend.WINE_D3D
+        );
+
+        resolutionWidth = object.optInt("resolutionWidth", 0);
+
+        resolutionHeight = object.optInt("resolutionHeight", 0);
+
+        forceFullscreen = object.optBoolean(
+                "forceFullscreen",
+                false
+        );
+
+        extraEnv = object.optString("extraEnv", "");
+
+        extraArgs = object.optString("extraArgs", "");
+
+        lastPlayed = object.optLong("lastPlayed", 0);
+
+        notes = object.optString("notes", "");
+    }
+
+    private static <T extends Enum<T>> T parseEnum(
+            Class<T> type,
+            String value,
+            T fallback
+    ) {
+        try {
+            return Enum.valueOf(type, value);
+        } catch (Exception e) {
+            return fallback;
+        }
     }
 
     public JSONObject toJson() throws JSONException {
-        JSONObject o = new JSONObject();
-        o.put("id", id);
-        o.put("name", name);
-        o.put("exePath", exePath);
-        o.put("workingDir", workingDir);
-        o.put("prefixName", prefixName);
-        o.put("box64Preset", box64Preset.name());
-        o.put("graphicsBackend", graphicsBackend.name());
-        o.put("resolutionWidth", resolutionWidth);
-        o.put("resolutionHeight", resolutionHeight);
-        o.put("forceFullscreen", forceFullscreen);
-        o.put("extraEnv", extraEnv);
-        o.put("extraArgs", extraArgs);
-        o.put("lastPlayed", lastPlayed);
-        o.put("notes", notes);
-        return o;
+
+        JSONObject object = new JSONObject();
+
+        object.put("id", id);
+        object.put("name", name);
+        object.put("exePath", exePath);
+        object.put("workingDir", workingDir);
+        object.put("prefixName", prefixName);
+
+        object.put("box64Preset", box64Preset.name());
+
+        object.put(
+                "graphicsBackend",
+                graphicsBackend.name()
+        );
+
+        object.put("resolutionWidth", resolutionWidth);
+        object.put("resolutionHeight", resolutionHeight);
+
+        object.put("forceFullscreen", forceFullscreen);
+
+        object.put("extraEnv", extraEnv);
+        object.put("extraArgs", extraArgs);
+
+        object.put("lastPlayed", lastPlayed);
+        object.put("notes", notes);
+
+        return object;
     }
 
     public boolean isValid() {
-        return exePath != null && new File(exePath).isFile();
+
+        if (exePath == null || exePath.isEmpty()) {
+            return false;
+        }
+
+        File executable = new File(exePath);
+
+        return executable.exists()
+                && executable.isFile()
+                && executable.canRead();
     }
 
     public String getDisplayName() {
-        return (name != null && !name.isEmpty()) ? name : new File(exePath).getName();
+
+        if (name != null && !name.trim().isEmpty()) {
+            return name;
+        }
+
+        if (exePath == null || exePath.isEmpty()) {
+            return "Jogo desconhecido";
+        }
+
+        return new File(exePath).getName();
     }
 }
