@@ -6,6 +6,11 @@ export LC_ALL=C
 
 log() { echo "[Box64] $*"; }
 
+# Garante diretórios base e TMPDIR válido no chroot
+mkdir -p /usr/local/bin /usr/local/lib /usr/local/share /usr/local/sbin /tmp /var/tmp
+chmod 1777 /tmp /var/tmp
+export TMPDIR=/tmp
+
 # DNS no chroot
 if [ -L /etc/resolv.conf ]; then rm -f /etc/resolv.conf; fi
 cat > /etc/resolv.conf << 'EOF'
@@ -97,6 +102,16 @@ cat /tmp/apt-up.log 2>/dev/null || true
 
 apt-get install -y --no-install-recommends ca-certificates curl wget gnupg debian-archive-keyring || \
   apt-get install -y ca-certificates wget gnupg || true
+
+# Contorno caso ca-certificates falhe no postinst dentro do chroot
+if dpkg -l 2>/dev/null | grep -q "^iF  ca-certificates"; then
+  log "ca-certificates pendente no chroot — aplicando contorno para destravar dpkg..."
+  if [ -f /var/lib/dpkg/info/ca-certificates.postinst ] && [ ! -f /var/lib/dpkg/info/ca-certificates.postinst.bak ]; then
+    mv /var/lib/dpkg/info/ca-certificates.postinst /var/lib/dpkg/info/ca-certificates.postinst.bak || true
+  fi
+  dpkg --configure ca-certificates || true
+  apt-get install -f -y || true
+fi
 
 # Box64 (repo ARM64)
 mkdir -p /etc/apt/keyrings
