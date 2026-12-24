@@ -28,6 +28,9 @@ public class Game {
     public String workingDir;
     public String prefixName;
 
+    // Capa do jogo
+    public String coverPath;
+
     public Box64Preset box64Preset;
     public GraphicsBackend graphicsBackend;
 
@@ -54,6 +57,8 @@ public class Game {
         this.workingDir = executable.getParent();
 
         this.prefixName = "default";
+
+        this.coverPath = "";
 
         this.box64Preset = Box64Preset.PERFORMANCE;
 
@@ -92,6 +97,12 @@ public class Game {
                 "default"
         );
 
+        // Compatível com bibliotecas antigas
+        coverPath = object.optString(
+                "coverPath",
+                ""
+        );
+
         box64Preset = parseEnum(
                 Box64Preset.class,
                 object.optString("box64Preset"),
@@ -104,22 +115,40 @@ public class Game {
                 GraphicsBackend.WINE_D3D
         );
 
-        resolutionWidth = object.optInt("resolutionWidth", 0);
+        resolutionWidth = object.optInt(
+                "resolutionWidth",
+                0
+        );
 
-        resolutionHeight = object.optInt("resolutionHeight", 0);
+        resolutionHeight = object.optInt(
+                "resolutionHeight",
+                0
+        );
 
         forceFullscreen = object.optBoolean(
                 "forceFullscreen",
                 false
         );
 
-        extraEnv = object.optString("extraEnv", "");
+        extraEnv = object.optString(
+                "extraEnv",
+                ""
+        );
 
-        extraArgs = object.optString("extraArgs", "");
+        extraArgs = object.optString(
+                "extraArgs",
+                ""
+        );
 
-        lastPlayed = object.optLong("lastPlayed", 0);
+        lastPlayed = object.optLong(
+                "lastPlayed",
+                0
+        );
 
-        notes = object.optString("notes", "");
+        notes = object.optString(
+                "notes",
+                ""
+        );
     }
 
     private static <T extends Enum<T>> T parseEnum(
@@ -127,6 +156,7 @@ public class Game {
             String value,
             T fallback
     ) {
+
         try {
             return Enum.valueOf(type, value);
         } catch (Exception e) {
@@ -144,11 +174,20 @@ public class Game {
         object.put("workingDir", workingDir);
         object.put("prefixName", prefixName);
 
-        object.put("box64Preset", box64Preset.name());
+        object.put("coverPath", coverPath);
+
+        object.put(
+                "box64Preset",
+                box64Preset == null
+                        ? Box64Preset.PERFORMANCE.name()
+                        : box64Preset.name()
+        );
 
         object.put(
                 "graphicsBackend",
-                graphicsBackend.name()
+                graphicsBackend == null
+                        ? GraphicsBackend.WINE_D3D.name()
+                        : graphicsBackend.name()
         );
 
         object.put("resolutionWidth", resolutionWidth);
@@ -163,6 +202,19 @@ public class Game {
         object.put("notes", notes);
 
         return object;
+    }
+
+    public boolean hasCover() {
+
+        if (coverPath == null || coverPath.trim().isEmpty()) {
+            return false;
+        }
+
+        File cover = new File(coverPath);
+
+        return cover.exists()
+                && cover.isFile()
+                && cover.canRead();
     }
 
     public boolean isValid() {
