@@ -1,144 +1,136 @@
 package com.nrda.pocketx86;
 
-import android.content.Intent;
+import android.content.Context;
+import android.database.Cursor;
 import android.net.Uri;
-import android.os.Build;
-import android.os.Bundle;
-import android.provider.DocumentsContract;
-import android.widget.Button;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.provider.OpenableColumns;
 
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
+import java.io.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
-public class MainActivity extends AppCompatActivity implements GameLauncher.Callback {
+public class GameLauncher {
 
-    private GameLauncher gameLauncher;
+    public interface Callback {
+        void onStatus(String message);
+        void onLog(String line);
+        void onBox64Installed(boolean ok);
+        void onProcessFinished(int exitCode);
+    }
 
-    private TextView statusView;
-    private TextView logView;
-    private ScrollView logScroll;
-    private Button btnAddExe;
-    private Button btnInstallBox64;
-    private Button btnStart;
-    private Button btnStop;
+    private final Context context;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private Callback callback;
+    private volatile Process process;
+    private volatile File exeFile;
 
-    private ActivityResultLauncher<Intent> pickExe;
+    public GameLauncher(Context context) {
+        this.context = context.getApplicationContext();
+    }
 
-    @Override
-    protected void onCreate(@Nullable Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_game_launcher);
+    public void setCallback(Callback callback) { this.callback = callback; }
 
-        statusView = findViewById(R.id.statusText);
-        logView = findViewById(R.id.logText);
-        logScroll = findViewById(R.id.logScroll);
-        btnAddExe = findViewById(R.id.btnAddExe);
-        btnInstallBox64 = findViewById(R.id.btnInstallBox64);
-        btnStart = findViewById(R.id.btnStart);
-        btnStop = findViewById(R.id.btnStop);
+    private File box64() {
+        return new File(context.getApplicationInfo().nativeLibraryDir, "libbox64.so");
+    }
 
-        gameLauncher = new GameLauncher(this);
-        gameLauncher.setCallback(this);
+    private File wine() { return new File(context.getFilesDir(), "wine/bin/wine64"); }
 
-        pickExe = registerForActivityResult(
-                new ActivityResultContracts.StartActivityForResult(),
-                result -> {
-                    if (result.getResultCode() != RESULT_OK || result.getData() == null) {
-                        return;
+    public boolean isBox64Installed() { return box64().isFile(); }
+    public File getExeFile() { return exeFile; }
+    public boolean isRunning() { return process != null; }
+
+    public void refreshBox64State() {
+        boolean ok = isBox64Installed();
+        status(ok ? "Box64 pronto. Adicione um .exe" : "Box64 não está no APK");
+        if (callback != null) callback.onBox64Installed(ok);
+    }
+
+    public void installBox64Async() {
+        // O Android moderno não executa binários baixados: o Box64 vem dentro do APK.
+        log("Coloque libbox64.so em app/src/main/jniLibs/arm64-v8a/ e recompile.");
+        refreshBox64State();
+    }
+
+    public void importExe(Uri uri) {
+        executor.execute(() -> {
+            try {
+                String name = "jogo.exe";
+                try (Cursor c = context.getContentResolver().query(uri, null, null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (i >= 0) name = new File(c.getString(i)).getName();
                     }
-                    Uri uri = result.getData().getData();
-                    if (uri != null) {
-                        gameLauncher.importExe(uri);
-                    }
-                });
-
-        btnAddExe.setOnClickListener(v -> openExePicker());
-        btnInstallBox64.setOnClickListener(v -> gameLauncher.installBox64Async());
-        btnStart.setOnClickListener(v -> gameLauncher.startGameAsync());
-        btnStop.setOnClickListener(v -> gameLauncher.stopGame());
-
-        btnStart.setEnabled(false);
-        btnStop.setEnabled(false);
-
-        gameLauncher.refreshBox64State();
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (gameLauncher != null) {
-            gameLauncher.shutdown();
-        }
-        super.onDestroy();
-    }
-
-    private void openExePicker() {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "application/x-msdownload",
-                "application/vnd.microsoft.portable-executable",
-                "application/octet-stream",
-                "*/*"
-        });
-        if (Build.VERSION.SDK_INT >= 26) {
-            i.putExtra(
-                    DocumentsContract.EXTRA_INITIAL_URI,
-                    Uri.parse("content://com.android.externalstorage.documents/document/primary:"));
-        }
-        pickExe.launch(i);
-    }
-
-    private void updateButtons() {
-        boolean boxOk = gameLauncher != null && gameLauncher.isBox64Installed();
-        boolean hasExe = gameLauncher != null
-                && gameLauncher.getExeFile() != null
-                && gameLauncher.getExeFile().isFile();
-        boolean running = gameLauncher != null && gameLauncher.isRunning();
-        btnInstallBox64.setEnabled(!running);
-        btnAddExe.setEnabled(!running);
-        btnStart.setEnabled(boxOk && hasExe && !running);
-        btnStop.setEnabled(running);
-    }
-
-    @Override
-    public void onStatus(String message) {
-        runOnUiThread(() -> {
-            if (statusView != null) {
-                statusView.setText(message);
+                }
+                if (!name.toLowerCase().endsWith(".exe")) {
+                    status("Escolha um arquivo .exe");
+                    return;
+                }
+                File dir = new File(context.getFilesDir(), "games");
+                dir.mkdirs();
+                File out = new File(dir, name);
+                try (InputStream in = context.getContentResolver().openInputStream(uri);
+                     OutputStream os = new FileOutputStream(out)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                }
+                exeFile = out;
+                status("Jogo: " + name);
+                if (callback != null) callback.onBox64Installed(isBox64Installed());
+            } catch (Exception e) {
+                log("Erro ao importar: " + e.getMessage());
             }
         });
     }
 
-    @Override
-    public void onLog(String line) {
-        runOnUiThread(() -> {
-            if (logView == null) {
+    public void startGameAsync() {
+        executor.execute(() -> {
+            if (!isBox64Installed() || exeFile == null) return;
+            if (!wine().isFile()) {
+                status("Falta o Wine");
+                log("Wine x86_64 não encontrado em " + wine());
                 return;
             }
-            if (logView.getText().length() > 80_000) {
-                CharSequence cur = logView.getText();
-                logView.setText(cur.subSequence(cur.length() / 2, cur.length()));
-            }
-            logView.append(line);
-            logView.append("\n");
-            if (logScroll != null) {
-                logScroll.post(() -> logScroll.fullScroll(ScrollView.FOCUS_DOWN));
+            int code = -1;
+            try {
+                ProcessBuilder pb = new ProcessBuilder(box64().getPath(),
+                        wine().getPath(), exeFile.getPath());
+                pb.directory(exeFile.getParentFile());
+                pb.redirectErrorStream(true);
+                pb.environment().put("HOME", context.getFilesDir().getPath());
+                pb.environment().put("WINEPREFIX", context.getFilesDir() + "/prefix");
+                pb.environment().put("BOX64_LOG", "1");
+                process = pb.start();
+                status("Rodando " + exeFile.getName());
+                if (callback != null) callback.onBox64Installed(true);
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(process.getInputStream()))) {
+                    String line;
+                    while ((line = r.readLine()) != null) log(line);
+                }
+                code = process.waitFor();
+            } catch (Exception e) {
+                log("Erro: " + e.getMessage());
+            } finally {
+                process = null;
+                status("Encerrado (código " + code + ")");
+                if (callback != null) callback.onProcessFinished(code);
             }
         });
     }
 
-    @Override
-    public void onBox64Installed(boolean ok) {
-        runOnUiThread(this::updateButtons);
+    public void stopGame() {
+        Process p = process;
+        if (p != null) p.destroy();
     }
 
-    @Override
-    public void onProcessFinished(int exitCode) {
-        runOnUiThread(this::updateButtons);
+    public void shutdown() {
+        stopGame();
+        callback = null;
+        executor.shutdownNow();
     }
+
+    private void status(String s) { if (callback != null) callback.onStatus(s); }
+    private void log(String s) { if (callback != null) callback.onLog(s); }
 }
