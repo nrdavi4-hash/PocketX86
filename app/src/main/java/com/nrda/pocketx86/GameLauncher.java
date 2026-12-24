@@ -35,37 +35,27 @@ public final class GameLauncher {
     private volatile Process runningProcess;
 
     public GameLauncher(Context context) {
+        if (context == null) {
+            throw new IllegalArgumentException(
+                    "Context não pode ser nulo."
+            );
+        }
+
         this.context = context.getApplicationContext();
     }
 
     /**
-     * Compatibilidade com a MainActivity:
-     * retorna o processo para leitura dos logs.
+     * Inicialização síncrona utilizada pela MainActivity.
+     * Retorna o processo para leitura dos logs.
      */
     public Process launch(Context ignored, Game game)
             throws IOException {
 
         validateGame(game);
 
-        File home = new File(
-                context.getFilesDir(),
-                "pocketx86"
-        );
-
-        File script = new File(
-                home,
-                "scripts/run-exe.sh"
-        );
-
+        File home = getHome();
         File exe = new File(game.exePath);
-
         File gameDir = exe.getParentFile();
-
-        if (gameDir == null || !gameDir.isDirectory()) {
-            throw new IOException(
-                    "Diretório do jogo inválido."
-            );
-        }
 
         File prefix = new File(
                 home,
@@ -78,8 +68,12 @@ public final class GameLauncher {
             );
         }
 
-        List<String> command = new ArrayList<>();
+        File script = new File(
+                home,
+                "scripts/run-exe.sh"
+        );
 
+        List<String> command = new ArrayList<>();
         command.add("/system/bin/sh");
         command.add(script.getAbsolutePath());
         command.add(exe.getAbsolutePath());
@@ -90,27 +84,13 @@ public final class GameLauncher {
         builder.directory(gameDir);
         builder.redirectErrorStream(true);
 
-        Map<String, String> env = builder.environment();
+        Map<String, String> env =
+                builder.environment();
 
-        env.put(
-                "POCKETX86_HOME",
-                home.getAbsolutePath()
-        );
-
-        env.put(
-                "POCKETX86_PREFIX",
-                prefix.getAbsolutePath()
-        );
-
-        env.put(
-                "POCKETX86_GAME_DIR",
-                gameDir.getAbsolutePath()
-        );
-
-        env.put(
-                "POCKETX86_GAME_NAME",
-                exe.getName()
-        );
+        env.put("POCKETX86_HOME", home.getAbsolutePath());
+        env.put("POCKETX86_PREFIX", prefix.getAbsolutePath());
+        env.put("POCKETX86_GAME_DIR", gameDir.getAbsolutePath());
+        env.put("POCKETX86_GAME_NAME", exe.getName());
 
         env.put(
                 "POCKETX86_BOX64_PRESET",
@@ -142,11 +122,23 @@ public final class GameLauncher {
         );
 
         if (game.extraEnv != null) {
-            env.putAll(game.extraEnv);
+            for (Map.Entry<String, String> entry :
+                    game.extraEnv.entrySet()) {
+
+                if (entry.getKey() != null
+                        && entry.getValue() != null) {
+
+                    env.put(
+                            entry.getKey(),
+                            entry.getValue()
+                    );
+                }
+            }
         }
 
         if (game.extraArgs != null
                 && !game.extraArgs.trim().isEmpty()) {
+
             env.put(
                     "POCKETX86_EXTRA_ARGS",
                     game.extraArgs
@@ -161,27 +153,35 @@ public final class GameLauncher {
     }
 
     /**
-     * Versão assíncrona com callbacks.
+     * Inicialização assíncrona com callbacks.
      */
     public void launch(File exe, Callback callback) {
 
-        if (exe == null || callback == null) {
-            if (callback != null) {
-                postError(callback, "Arquivo ou callback inválido.");
-            }
+        if (callback == null) return;
+
+        if (exe == null) {
+            postError(callback, "Arquivo EXE inválido.");
             return;
         }
 
         executor.execute(() -> {
+
             try {
-                File home = new File(
-                        context.getFilesDir(),
-                        "pocketx86"
-                );
+                File home = getHome();
 
                 File script = new File(
                         home,
                         "scripts/run-exe.sh"
+                );
+
+                File rootfs = new File(
+                        home,
+                        "runtime/rootfs"
+                );
+
+                File proot = new File(
+                        home,
+                        "runtime/bin/proot"
                 );
 
                 if (!exe.isFile()) {
@@ -196,24 +196,6 @@ public final class GameLauncher {
                     );
                 }
 
-                File gameDir = exe.getParentFile();
-
-                if (gameDir == null || !gameDir.isDirectory()) {
-                    throw new IOException(
-                            "Diretório do jogo inválido."
-                    );
-                }
-
-                File rootfs = new File(
-                        home,
-                        "runtime/rootfs"
-                );
-
-                File proot = new File(
-                        home,
-                        "runtime/bin/proot"
-                );
-
                 if (!rootfs.isDirectory()) {
                     throw new IOException(
                             "RootFS não instalado."
@@ -223,6 +205,25 @@ public final class GameLauncher {
                 if (!proot.isFile() || !proot.canExecute()) {
                     throw new IOException(
                             "PRoot ausente ou sem permissão."
+                    );
+                }
+
+                File gameDir = exe.getParentFile();
+
+                if (gameDir == null || !gameDir.isDirectory()) {
+                    throw new IOException(
+                            "Diretório do jogo inválido."
+                    );
+                }
+
+                File prefix = new File(
+                        home,
+                        "prefixes/default"
+                );
+
+                if (!prefix.exists() && !prefix.mkdirs()) {
+                    throw new IOException(
+                            "Não foi possível criar o prefixo."
                     );
                 }
 
@@ -236,17 +237,25 @@ public final class GameLauncher {
                 builder.directory(gameDir);
                 builder.redirectErrorStream(true);
 
-                builder.environment().put(
+                Map<String, String> env =
+                        builder.environment();
+
+                env.put(
                         "POCKETX86_HOME",
                         home.getAbsolutePath()
                 );
 
-                builder.environment().put(
+                env.put(
+                        "POCKETX86_PREFIX",
+                        prefix.getAbsolutePath()
+                );
+
+                env.put(
                         "POCKETX86_GAME_DIR",
                         gameDir.getAbsolutePath()
                 );
 
-                builder.environment().put(
+                env.put(
                         "POCKETX86_GAME_NAME",
                         exe.getName()
                 );
@@ -270,7 +279,7 @@ public final class GameLauncher {
                     String line;
 
                     while ((line = reader.readLine()) != null) {
-                        String output = line;
+                        final String output = line;
 
                         mainHandler.post(() ->
                                 callback.onOutput(output)
@@ -286,9 +295,24 @@ public final class GameLauncher {
                         callback.onFinished(exitCode)
                 );
 
-            } catch (Exception e) {
+            } catch (InterruptedException e) {
+
+                Thread.currentThread().interrupt();
                 runningProcess = null;
-                postError(callback, errorMessage(e));
+
+                postError(
+                        callback,
+                        "Inicialização interrompida."
+                );
+
+            } catch (Exception e) {
+
+                runningProcess = null;
+
+                postError(
+                        callback,
+                        errorMessage(e)
+                );
             }
         });
     }
@@ -302,39 +326,26 @@ public final class GameLauncher {
 
         if (game.exePath == null
                 || game.exePath.trim().isEmpty()) {
-            throw new IOException("Caminho do EXE vazio.");
+
+            throw new IOException(
+                    "Caminho do EXE vazio."
+            );
         }
 
         File exe = new File(game.exePath);
 
-        if (!exe.isFile()) {
+        if (!exe.isFile() || !exe.canRead()) {
             throw new IOException(
-                    "Arquivo EXE não encontrado: "
-                            + game.exePath
+                    "EXE inexistente ou sem permissão de leitura."
             );
         }
 
-        if (!exe.canRead()) {
-            throw new IOException(
-                    "Sem permissão para ler o EXE."
-            );
-        }
-
-        File home = new File(
-                context.getFilesDir(),
-                "pocketx86"
-        );
+        File home = getHome();
 
         File script = new File(
                 home,
                 "scripts/run-exe.sh"
         );
-
-        if (!script.isFile()) {
-            throw new IOException(
-                    "Script run-exe.sh não encontrado."
-            );
-        }
 
         File rootfs = new File(
                 home,
@@ -345,6 +356,12 @@ public final class GameLauncher {
                 home,
                 "runtime/bin/proot"
         );
+
+        if (!script.isFile()) {
+            throw new IOException(
+                    "Script run-exe.sh não encontrado."
+            );
+        }
 
         if (!rootfs.isDirectory()) {
             throw new IOException(
@@ -359,7 +376,15 @@ public final class GameLauncher {
         }
     }
 
+    private File getHome() {
+        return new File(
+                context.getFilesDir(),
+                "pocketx86"
+        );
+    }
+
     private String safePrefix(String name) {
+
         if (name == null || name.trim().isEmpty()) {
             return "default";
         }
@@ -382,14 +407,18 @@ public final class GameLauncher {
     }
 
     private String errorMessage(Exception e) {
+
         String message = e.getMessage();
 
-        return message == null || message.trim().isEmpty()
-                ? e.getClass().getSimpleName()
-                : message;
+        if (message == null || message.trim().isEmpty()) {
+            return e.getClass().getSimpleName();
+        }
+
+        return message;
     }
 
     public void stop() {
+
         Process process = runningProcess;
 
         if (process != null) {
