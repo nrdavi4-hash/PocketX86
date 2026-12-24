@@ -70,9 +70,6 @@ public final class RootfsInstaller {
         this.context = context.getApplicationContext();
     }
 
-    /**
-     * Inicia a instalação em uma thread separada.
-     */
     public void install(Callback callback) {
 
         if (callback == null) {
@@ -91,10 +88,7 @@ public final class RootfsInstaller {
 
                 Log.e(TAG, "Erro instalando RootFS", e);
 
-                postError(
-                        callback,
-                        errorMessage(e)
-                );
+                postError(callback, errorMessage(e));
             }
         });
     }
@@ -127,7 +121,6 @@ public final class RootfsInstaller {
         }
 
         checkCancelled();
-
         checkFreeSpace(runtime);
 
         postProgress(
@@ -150,19 +143,16 @@ public final class RootfsInstaller {
             );
         }
 
-        // 1. Download
         downloadArchive(archive, callback);
 
         checkCancelled();
 
-        // 2. Criar diretório temporário
         if (!staging.mkdirs()) {
             throw new IOException(
                     "Não foi possível criar a pasta temporária."
             );
         }
 
-        // 3. Extrair TAR.GZ
         postProgress(
                 callback,
                 "Extraindo Debian ARM64...",
@@ -173,17 +163,13 @@ public final class RootfsInstaller {
 
         checkCancelled();
 
-        // 4. Verificar instalação
         postProgress(
                 callback,
                 "Verificando arquivos do Debian...",
                 94
         );
 
-        File env = new File(
-                staging,
-                "usr/bin/env"
-        );
+        File env = new File(staging, "usr/bin/env");
 
         if (!env.isFile() || !env.canRead()) {
             throw new IOException(
@@ -199,7 +185,6 @@ public final class RootfsInstaller {
             );
         }
 
-        // 5. Substituição segura do RootFS anterior
         postProgress(
                 callback,
                 "Finalizando instalação...",
@@ -243,9 +228,6 @@ public final class RootfsInstaller {
         postSuccess(callback, target);
     }
 
-    /**
-     * Baixa o pacote da GitHub Release.
-     */
     private void downloadArchive(
             File destination,
             Callback callback
@@ -261,10 +243,8 @@ public final class RootfsInstaller {
                     (HttpURLConnection) url.openConnection();
 
             connection.setRequestMethod("GET");
-
             connection.setConnectTimeout(CONNECT_TIMEOUT);
             connection.setReadTimeout(READ_TIMEOUT);
-
             connection.setInstanceFollowRedirects(true);
 
             connection.setRequestProperty(
@@ -317,7 +297,6 @@ public final class RootfsInstaller {
                     int progress = 5;
 
                     if (total > 0) {
-
                         progress = 5 + (int) (
                                 downloaded * 65 / total
                         );
@@ -353,9 +332,6 @@ public final class RootfsInstaller {
         }
     }
 
-    /**
-     * Extrai o TAR.GZ preservando arquivos e links.
-     */
     private void extractTarGz(
             File archive,
             File destination,
@@ -363,6 +339,9 @@ public final class RootfsInstaller {
     ) throws Exception {
 
         List<File> directories = new ArrayList<>();
+
+        List<HardLinkEntry> pendingHardLinks =
+                new ArrayList<>();
 
         try (
                 FileInputStream fileInput =
@@ -438,23 +417,12 @@ public final class RootfsInstaller {
                             entry.getLinkName()
                     );
 
-                    File linkTarget = resolveSafePath(
-                            destination,
-                            linkName
-                    );
-
-                    if (!linkTarget.exists()
-                            || Files.isSymbolicLink(linkTarget.toPath())) {
-
-                        throw new IOException(
-                                "Destino de hard link inválido: "
-                                        + linkName
-                        );
-                    }
-
-                    Os.link(
-                            linkTarget.getAbsolutePath(),
-                            output.getAbsolutePath()
+                    pendingHardLinks.add(
+                            new HardLinkEntry(
+                                    name,
+                                    linkName,
+                                    entry.getMode() & 0777
+                            )
                     );
 
                 } else if (entry.isFile()) {
@@ -499,8 +467,6 @@ public final class RootfsInstaller {
 
                 } else {
 
-                    // Dispositivos especiais e FIFOs não são
-                    // necessários para esta instalação Android.
                     Log.w(
                             TAG,
                             "Entrada especial ignorada: " + name
@@ -518,7 +484,93 @@ public final class RootfsInstaller {
             }
         }
 
-        // Aplicar permissões das pastas depois da extração.
+        // Resolver hardlinks pendentes com cópias normais.
+        while (!pendingHardLinks.isEmpty()) {
+
+            checkCancelled();
+
+            boolean progress = false;
+
+            for (int i = pendingHardLinks.size() - 1;
+                    i >= 0; i--) {
+
+                HardLinkEntry hardLink =
+                        pendingHardLinks.get(i);
+
+                File source = resolveSafePath(
+                        destination,
+                        hardLink.target
+                );
+
+                File output = resolveSafePath(
+                        destination,
+                        hardLink.name
+                );
+
+                if (!source.isFile()
+                        || Files.isSymbolicLink(source.toPath())) {
+                    continue;
+                }
+
+                ensureSafeParent(destination, output);
+
+                if (output.exists()
+                        || Files.isSymbolicLink(output.toPath())) {
+
+                    throw new IOException(
+                            "Destino de hardlink já existe: "
+                                    + hardLink.name
+                    );
+                }
+
+                try (
+                        FileInputStream input =
+                                new FileInputStream(source);
+
+                        FileOutputStream fileOutput =
+                                new FileOutputStream(output);
+
+                        BufferedOutputStream bufferedOutput =
+                                new BufferedOutputStream(fileOutput)
+                ) {
+
+                    byte[] buffer = new byte[32768];
+
+                    int length;
+
+                    while ((length = input.read(buffer)) != -1) {
+
+                        checkCancelled();
+
+                        bufferedOutput.write(
+                                buffer,
+                                0,
+                                length
+                        );
+                    }
+
+                    bufferedOutput.flush();
+                }
+
+                Os.chmod(
+                        output.getAbsolutePath(),
+                        hardLink.mode
+                );
+
+                pendingHardLinks.remove(i);
+
+                progress = true;
+            }
+
+            if (!progress) {
+                throw new IOException(
+                        "Não foi possível resolver os hardlinks "
+                                + "pendentes do Debian."
+                );
+            }
+        }
+
+        // Aplicar permissões das pastas.
         for (int i = directories.size() - 1; i >= 0; i--) {
 
             File directory = directories.get(i);
@@ -526,7 +578,6 @@ public final class RootfsInstaller {
             if (directory.isDirectory()
                     && !Files.isSymbolicLink(directory.toPath())) {
 
-                // Permissão padrão segura para diretórios.
                 Os.chmod(
                         directory.getAbsolutePath(),
                         0755
@@ -535,9 +586,6 @@ public final class RootfsInstaller {
         }
     }
 
-    /**
-     * Impede caminhos absolutos e ../ no arquivo TAR.
-     */
     private String cleanEntryName(String name)
             throws IOException {
 
@@ -594,9 +642,6 @@ public final class RootfsInstaller {
         return output;
     }
 
-    /**
-     * Impede gravação através de diretórios simbólicos.
-     */
     private void ensureSafeParent(
             File root,
             File output
@@ -779,5 +824,23 @@ public final class RootfsInstaller {
         mainHandler.post(() ->
                 callback.onError(error)
         );
+    }
+
+    private static final class HardLinkEntry {
+
+        final String name;
+        final String target;
+        final int mode;
+
+        HardLinkEntry(
+                String name,
+                String target,
+                int mode
+        ) {
+
+            this.name = name;
+            this.target = target;
+            this.mode = mode;
+        }
     }
 }
