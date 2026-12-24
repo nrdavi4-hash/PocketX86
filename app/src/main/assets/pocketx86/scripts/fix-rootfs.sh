@@ -3,60 +3,78 @@
 
 set -u
 
-echo "[PocketX86] Corrigindo RootFS..."
+ROOT="${1:-}"
 
-HOME_DIR="${POCKETX86_HOME:-}"
-ROOTFS="$HOME_DIR/runtime/rootfs"
-
-if [ -z "$HOME_DIR" ]; then
-    echo "ERRO: POCKETX86_HOME não definido."
+if [ -z "$ROOT" ]; then
+    echo "ERRO: informe o caminho do RootFS."
     exit 1
 fi
 
-if [ ! -d "$ROOTFS" ]; then
-    echo "ERRO: RootFS não encontrado: $ROOTFS"
+echo "================================"
+echo " PocketX86 - ROOTFS FIX"
+echo "================================"
+
+if [ ! -d "$ROOT" ]; then
+    echo "ERRO: RootFS não encontrado:"
+    echo "$ROOT"
     exit 1
 fi
 
-ENV_FILE="$ROOTFS/usr/bin/env"
+echo "[1/6] Verificando estrutura..."
 
-if [ ! -e "$ENV_FILE" ]; then
+if [ ! -e "$ROOT/usr/bin/env" ]; then
     echo "ERRO: /usr/bin/env não existe."
-    exit 1
+    echo "O RootFS pode estar incompleto ou no caminho errado."
+    exit 2
 fi
 
-echo "[1/4] Verificando permissões..."
+if [ ! -e "$ROOT/bin/sh" ]; then
+    echo "ERRO: /bin/sh não existe."
+    exit 3
+fi
 
-chmod 755 "$ENV_FILE" 2>/dev/null || {
-    echo "ERRO: Não foi possível alterar as permissões."
-    exit 1
-}
+echo "[2/6] Verificando links..."
 
-echo "[2/4] Verificando diretórios..."
+if [ -L "$ROOT/usr/bin/env" ]; then
+    echo "env é um link simbólico."
+    ls -l "$ROOT/usr/bin/env"
+fi
 
-for DIR in \
-    "$ROOTFS/usr" \
-    "$ROOTFS/usr/bin" \
-    "$ROOTFS/bin" \
-    "$ROOTFS/lib" \
-    "$ROOTFS/lib64"
-do
-    if [ -d "$DIR" ]; then
-        chmod 755 "$DIR" 2>/dev/null || true
-    fi
-done
+echo "[3/6] Corrigindo permissões..."
 
-echo "[3/4] Verificando arquivos..."
+chmod 755 "$ROOT/usr"
+chmod 755 "$ROOT/usr/bin"
+chmod 755 "$ROOT/bin"
 
-ls -l "$ENV_FILE"
+chmod 755 "$ROOT/usr/bin/env"
+chmod 755 "$ROOT/bin/sh"
 
-echo "[4/4] Testando execução..."
+echo "[4/6] Verificando carregador ARM64..."
 
-if [ -x "$ENV_FILE" ]; then
-    echo "Permissão de execução encontrada."
+if [ -e "$ROOT/lib/ld-linux-aarch64.so.1" ]; then
+    echo "Carregador ARM64 encontrado."
+elif [ -e "$ROOT/lib64/ld-linux-aarch64.so.1" ]; then
+    echo "Carregador ARM64 encontrado em lib64."
 else
-    echo "ERRO: /usr/bin/env continua sem execução."
-    exit 1
+    echo "AVISO: carregador ARM64 não encontrado."
 fi
 
-echo "[PocketX86] Verificação concluída."
+echo "[5/6] Verificando bibliotecas..."
+
+if [ -d "$ROOT/lib" ]; then
+    chmod 755 "$ROOT/lib"
+fi
+
+if [ -d "$ROOT/usr/lib" ]; then
+    chmod 755 "$ROOT/usr/lib"
+fi
+
+echo "[6/6] Verificação final..."
+
+ls -l "$ROOT/usr/bin/env"
+ls -l "$ROOT/bin/sh"
+
+echo "================================"
+echo " VERIFICACAO CONCLUIDA"
+echo "================================"
+echo "Tente iniciar o PocketX86 novamente."
