@@ -9,9 +9,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -19,35 +18,36 @@ public final class GameLauncher {
 
     public interface Callback {
         void onStarted(String message);
-        void onError(String error);
-        void onOutput(String output);
+        void onOutput(String line);
         void onFinished(int exitCode);
+        void onError(String error);
     }
 
     private final Context context;
+    private final Handler handler =
+            new Handler(Looper.getMainLooper());
 
     private final ExecutorService executor =
             Executors.newSingleThreadExecutor();
 
-    private final Handler mainHandler =
-            new Handler(Looper.getMainLooper());
-
-    private volatile Process runningProcess;
+    private volatile Process process;
 
     public GameLauncher(Context context) {
-        if (context == null) {
-            throw new IllegalArgumentException(
-                    "Context não pode ser nulo."
-            );
-        }
-
         this.context = context.getApplicationContext();
     }
 
     private File getHome() {
+        return RuntimeInstaller.getHome(context);
+    }
+
+    private File getRootfs() {
+        return RuntimeInstaller.getRootfs(context);
+    }
+
+    private File getScript() {
         return new File(
-                context.getFilesDir(),
-                "pocketx86"
+                RuntimeInstaller.getScripts(context),
+                "run-exe.sh"
         );
     }
 
@@ -58,403 +58,102 @@ public final class GameLauncher {
         );
     }
 
-    private File getProotTmpDir() throws IOException {
-
-        File dir = new File(
-                context.getCacheDir(),
-                "proot-tmp"
-        );
+    private File getProotTmp() throws IOException {
+        File dir = new File(context.getCacheDir(), "proot-tmp");
 
         if (!dir.exists() && !dir.mkdirs()) {
-            throw new IOException(
-                    "Não foi possível criar PROOT_TMP_DIR: "
-                    + dir.getAbsolutePath()
-            );
+            throw new IOException("Não foi possível criar PROOT_TMP_DIR.");
         }
 
-        if (!dir.isDirectory() || !dir.canWrite()) {
-            throw new IOException(
-                    "PROOT_TMP_DIR não pode ser utilizado: "
-                    + dir.getAbsolutePath()
-            );
+        if (!dir.isDirectory()) {
+            throw new IOException("PROOT_TMP_DIR inválido.");
         }
 
         return dir;
     }
 
-    private void configureProot(
-            Map<String, String> env
-    ) throws IOException {
+    public boolean validateRuntime() {
+        File rootfs = getRootfs();
+        File env = new File(rootfs, "usr/bin/env");
+        File shell = new File(rootfs, "bin/sh");
 
-        File proot = getProot();
-
-        if (!proot.isFile()) {
-            throw new IOException(
-                    "PRoot não encontrado: "
-                    + proot.getAbsolutePath()
-            );
-        }
-
-        if (!proot.canExecute()) {
-            throw new IOException(
-                    "PRoot sem permissão de execução: "
-                    + proot.getAbsolutePath()
-            );
-        }
-
-        File tmp = getProotTmpDir();
-
-        env.put(
-                "POCKETX86_PROOT",
-                proot.getAbsolutePath()
-        );
-
-        env.put(
-                "PROOT_TMP_DIR",
-                tmp.getAbsolutePath()
-        );
+        return getProot().isFile()
+                && getProot().canExecute()
+                && getScript().isFile()
+                && rootfs.isDirectory()
+                && env.exists()
+                && shell.exists();
     }
 
-    private void validateRuntime() throws IOException {
-
-        File home = getHome();
-
-        File script = new File(
-                home,
-                "scripts/run-exe.sh"
-        );
-
-        File rootfs = new File(
-                home,
-                "runtime/rootfs"
-        );
-
-        File env = new File(
-                rootfs,
-                "usr/bin/env"
-        );
-
-        if (!script.isFile()) {
-            throw new IOException(
-                    "run-exe.sh não encontrado."
-            );
-        }
-
-        if (!rootfs.isDirectory()) {
-            throw new IOException(
-                    "RootFS Debian não encontrado."
-            );
-        }
-
-        if (!env.isFile()) {
-            throw new IOException(
-                    "/usr/bin/env não encontrado no Debian."
-            );
-        }
-
-        configureProot(
-                new java.util.HashMap<String, String>()
-        );
-    }
-
-    public Process launch(
-            Context ignored,
-            Game game
-    ) throws IOException {
-
-        validateGame(game);
-        validateRuntime();
-
-        File home = getHome();
-
-        File exe = new File(game.exePath);
-        File gameDir = exe.getParentFile();
-
-        if (gameDir == null) {
-            throw new IOException(
-                    "Diretório do jogo inválido."
-            );
-        }
-
-        File prefix = new File(
-                home,
-                "prefixes/" + safePrefix(game.prefixName)
-        );
-
-        if (!prefix.exists() && !prefix.mkdirs()) {
-            throw new IOException(
-                    "Não foi possível criar o prefixo."
-            );
-        }
-
-        File script = new File(
-                home,
-                "scripts/run-exe.sh"
-        );
-
-        List<String> command = new ArrayList<>();
-
-        command.add("/system/bin/sh");
-        command.add(script.getAbsolutePath());
-        command.add(exe.getAbsolutePath());
-
-        ProcessBuilder builder =
-                new ProcessBuilder(command);
-
-        builder.directory(gameDir);
-        builder.redirectErrorStream(true);
-
-        Map<String, String> env =
-                builder.environment();
-
-        configureProot(env);
-
-        env.put("POCKETX86_HOME", home.getAbsolutePath());
-        env.put("POCKETX86_PREFIX", prefix.getAbsolutePath());
-        env.put("POCKETX86_GAME_DIR", gameDir.getAbsolutePath());
-        env.put("POCKETX86_GAME_NAME", exe.getName());
-
-        env.put(
-                "POCKETX86_BOX64_PRESET",
-                game.box64Preset == null
-                        ? "PERFORMANCE"
-                        : game.box64Preset.name()
-        );
-
-        env.put(
-                "POCKETX86_GRAPHICS",
-                game.graphicsBackend == null
-                        ? "WINE_D3D"
-                        : game.graphicsBackend.name()
-        );
-
-        env.put(
-                "POCKETX86_WIDTH",
-                String.valueOf(game.resolutionWidth)
-        );
-
-        env.put(
-                "POCKETX86_HEIGHT",
-                String.valueOf(game.resolutionHeight)
-        );
-
-        env.put(
-                "POCKETX86_FULLSCREEN",
-                String.valueOf(game.forceFullscreen)
-        );
-
-        if (game.extraEnv != null
-                && !game.extraEnv.trim().isEmpty()) {
-            env.put(
-                    "POCKETX86_EXTRA_ENV",
-                    game.extraEnv.trim()
-            );
-        }
-
-        if (game.extraArgs != null
-                && !game.extraArgs.trim().isEmpty()) {
-            env.put(
-                    "POCKETX86_EXTRA_ARGS",
-                    game.extraArgs.trim()
-            );
-        }
-
-        Process process = builder.start();
-
-        runningProcess = process;
-
-        return process;
-    }
-
-    public void launch(
-            File exe,
-            Callback callback
-    ) {
-
-        if (callback == null) {
-            return;
-        }
-
-        if (exe == null) {
-            postError(callback, "Arquivo EXE inválido.");
-            return;
-        }
-
-        executor.execute(() -> {
-
-            try {
-
-                if (!exe.isFile() || !exe.canRead()) {
-                    throw new IOException(
-                            "Arquivo EXE não encontrado."
-                    );
-                }
-
-                validateRuntime();
-
-                File home = getHome();
-                File gameDir = exe.getParentFile();
-
-                if (gameDir == null || !gameDir.isDirectory()) {
-                    throw new IOException(
-                            "Diretório do jogo inválido."
-                    );
-                }
-
-                File prefix = new File(
-                        home,
-                        "prefixes/default"
-                );
-
-                if (!prefix.exists() && !prefix.mkdirs()) {
-                    throw new IOException(
-                            "Não foi possível criar o prefixo."
-                    );
-                }
-
-                File script = new File(
-                        home,
-                        "scripts/run-exe.sh"
-                );
-
-                ProcessBuilder builder =
-                        new ProcessBuilder(
-                                "/system/bin/sh",
-                                script.getAbsolutePath(),
-                                exe.getAbsolutePath()
-                        );
-
-                builder.directory(gameDir);
-                builder.redirectErrorStream(true);
-
-                Map<String, String> env =
-                        builder.environment();
-
-                configureProot(env);
-
-                env.put("POCKETX86_HOME", home.getAbsolutePath());
-                env.put("POCKETX86_PREFIX", prefix.getAbsolutePath());
-                env.put("POCKETX86_GAME_DIR", gameDir.getAbsolutePath());
-                env.put("POCKETX86_GAME_NAME", exe.getName());
-
-                Process process = builder.start();
-
-                runningProcess = process;
-
-                mainHandler.post(() ->
-                        callback.onStarted(
-                                "Iniciando " + exe.getName()
-                        )
-                );
-
-                try (
-                        BufferedReader reader =
-                                new BufferedReader(
-                                        new InputStreamReader(
-                                                process.getInputStream()
-                                        )
-                                )
-                ) {
-
-                    String line;
-
-                    while ((line = reader.readLine()) != null) {
-                        final String output = line;
-
-                        mainHandler.post(() ->
-                                callback.onOutput(output)
-                        );
-                    }
-                }
-
-                int exitCode = process.waitFor();
-
-                runningProcess = null;
-
-                mainHandler.post(() ->
-                        callback.onFinished(exitCode)
-                );
-
-            } catch (InterruptedException e) {
-
-                Thread.currentThread().interrupt();
-                stop();
-
-                postError(
-                        callback,
-                        "Inicialização interrompida."
-                );
-
-            } catch (Exception e) {
-
-                runningProcess = null;
-
-                postError(
-                        callback,
-                        errorMessage(e)
-                );
-            }
-        });
-    }
-
-    private void validateGame(Game game)
+    public Process launch(File exe, Callback callback)
             throws IOException {
 
-        if (game == null
-                || game.exePath == null
-                || game.exePath.trim().isEmpty()) {
-            throw new IOException("Jogo inválido.");
+        if (exe == null || !exe.isFile()) {
+            throw new IOException("Arquivo EXE não encontrado.");
         }
 
-        File exe = new File(game.exePath);
-
-        if (!exe.isFile() || !exe.canRead()) {
-            throw new IOException(
-                    "EXE inexistente ou sem permissão de leitura."
-            );
-        }
-    }
-
-    private String safePrefix(String name) {
-
-        if (name == null || name.trim().isEmpty()) {
-            return "default";
+        if (!validateRuntime()) {
+            throw new IOException("Runtime incompleto ou PRoot ausente.");
         }
 
-        String safe = name.replaceAll(
-                "[^a-zA-Z0-9_-]",
-                "_"
+        File script = getScript();
+
+        ProcessBuilder builder = new ProcessBuilder(
+                "/system/bin/sh",
+                script.getAbsolutePath(),
+                exe.getAbsolutePath()
         );
 
-        return safe.isEmpty() ? "default" : safe;
+        Map<String, String> env = builder.environment();
+
+        env.put("POCKETX86_HOME", getHome().getAbsolutePath());
+        env.put("POCKETX86_GAME_DIR", exe.getParent());
+        env.put("POCKETX86_GAME_NAME", exe.getName());
+        env.put("POCKETX86_PROOT", getProot().getAbsolutePath());
+        env.put("PROOT_TMP_DIR", getProotTmp().getAbsolutePath());
+
+        builder.directory(getHome());
+        builder.redirectErrorStream(true);
+
+        process = builder.start();
+
+        Process running = process;
+
+        if (callback != null) {
+            callback.onStarted("Processo iniciado.");
+
+            executor.execute(() -> readOutput(running, callback));
+        }
+
+        return running;
     }
 
-    private void postError(
-            Callback callback,
-            String message
-    ) {
-        mainHandler.post(() ->
-                callback.onError(message)
-        );
-    }
+    private void readOutput(Process running, Callback callback) {
+        try (
+                BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(running.getInputStream())
+                )
+        ) {
+            String line;
 
-    private String errorMessage(Exception e) {
+            while ((line = reader.readLine()) != null) {
+                handler.post(() -> callback.onOutput(line));
+            }
 
-        String message = e.getMessage();
+            int code = running.waitFor();
 
-        return message == null
-                || message.trim().isEmpty()
-                ? e.getClass().getSimpleName()
-                : message;
+            handler.post(() -> callback.onFinished(code));
+
+        } catch (Exception e) {
+            handler.post(() -> callback.onError(e.getMessage()));
+        }
     }
 
     public void stop() {
+        Process current = process;
 
-        Process process = runningProcess;
-
-        if (process != null) {
-            process.destroy();
-            runningProcess = null;
+        if (current != null && current.isAlive()) {
+            current.destroy();
         }
     }
 
