@@ -1,62 +1,39 @@
 
 #!/bin/sh
-set -eu
 
-echo "[PocketX86] Corrigindo repositórios Debian..."
+echo "========== POCKETX86 APT DIAGNOSTIC =========="
 
-export DEBIAN_FRONTEND=noninteractive
+echo
+echo "===== SISTEMA ====="
+cat /etc/os-release 2>&1
+dpkg --print-architecture 2>&1
 
-# Remove a fonte duplicada antiga.
-if [ -f /etc/apt/sources.list.d/debian.sources ]; then
-    mv /etc/apt/sources.list.d/debian.sources \
-       /etc/apt/sources.list.d/debian.sources.bak
-fi
+echo
+echo "===== DNS ====="
+cat /etc/resolv.conf 2>&1
 
-# Configura os repositórios oficiais.
-cat > /etc/apt/sources.list <<'EOF'
-deb https://deb.debian.org/debian trixie main
-deb https://deb.debian.org/debian trixie-updates main
-deb https://security.debian.org/debian-security trixie-security main
-EOF
+echo
+echo "===== SOURCES.LIST ====="
+cat /etc/apt/sources.list 2>&1
 
-echo "[PocketX86] Atualizando listas..."
+echo
+echo "===== SOURCES.D ====="
+ls -la /etc/apt/sources.list.d 2>&1
 
-apt-get update -o Acquire::Retries=3
+for file in /etc/apt/sources.list.d/*; do
+    [ -f "$file" ] || continue
+    echo "===== $file ====="
+    cat "$file" 2>&1
+done
 
-echo "[PocketX86] Verificando pacotes..."
+echo
+echo "===== APT UPDATE ====="
+apt-get update -o Acquire::Retries=1 2>&1
+echo "APT_UPDATE_EXIT=$?"
 
-apt-cache policy ca-certificates wget gnupg
+echo
+echo "===== PACKAGE POLICY ====="
+apt-cache policy ca-certificates wget gnupg 2>&1
 
-apt-get install -y ca-certificates wget gnupg
-
-echo "[PocketX86] Instalando chave do Box64..."
-
-mkdir -p /usr/share/keyrings
-
-wget -qO /tmp/box64-key.gpg \
-    https://Pi-Apps-Coders.github.io/box64-debs/KEY.gpg
-
-gpg --dearmor --yes \
-    -o /usr/share/keyrings/box64-archive-keyring.gpg \
-    /tmp/box64-key.gpg
-
-cat > /etc/apt/sources.list.d/box64.sources <<'EOF'
-Types: deb
-URIs: https://Pi-Apps-Coders.github.io/box64-debs/debian
-Suites: ./
-Signed-By: /usr/share/keyrings/box64-archive-keyring.gpg
-EOF
-
-echo "[PocketX86] Atualizando repositório Box64..."
-
-apt-get update -o Acquire::Retries=3
-
-echo "[PocketX86] Instalando Box64..."
-
-apt-get install -y box64-android
-
-echo "[PocketX86] Verificando instalação..."
-
-box64 --version
-
-echo "[PocketX86] Box64 instalado!"
+echo
+echo "========== FIM =========="
