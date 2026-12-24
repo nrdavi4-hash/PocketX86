@@ -1,31 +1,27 @@
-
 #!/bin/sh
+# Instala o box64-android em Debian/Ubuntu arm64 (proot/chroot no Android)
+set -eu
+trap '[ $? -eq 0 ] || echo "FALHOU: veja a mensagem acima"' EXIT
+export DEBIAN_FRONTEND=noninteractive
 
-echo "===== DNS ====="
-cat /etc/resolv.conf
+[ "$(id -u)" = 0 ] || { echo "Rode como root"; exit 1; }
+[ "$(dpkg --print-architecture)" = arm64 ] || { echo "Precisa ser arm64"; exit 1; }
 
-echo
-echo "===== ARQUITETURA ====="
-dpkg --print-architecture
+mkdir -p /var/lib/apt/lists/partial /var/cache/apt/archives/partial /etc/apt/trusted.gpg.d
+rm -f /etc/apt/sources.list.d/box64.list
+APT="apt-get -o APT::Sandbox::User=root -o APT::Update::Error-Mode=any"
 
-echo
-echo "===== REPOSITORIOS ====="
-cat /etc/apt/sources.list
+$APT update
+$APT install -y ca-certificates wget gnupg
 
-echo
-echo "===== TESTE HTTP DEBIAN ====="
-apt-get update \
-  -o Debug::Acquire::https=true \
-  -o Acquire::Retries=0 \
-  2>&1
+wget -qO /tmp/box64.key https://ryanfortner.github.io/box64-debs/KEY.gpg
+gpg --batch --yes --dearmor -o /etc/apt/trusted.gpg.d/box64-debs-archive-keyring.gpg /tmp/box64.key
+wget -qO /tmp/box64.list https://ryanfortner.github.io/box64-debs/box64.list
+mv /tmp/box64.list /etc/apt/sources.list.d/box64.list
 
-echo
-echo "===== CANDIDATOS ====="
-apt-cache policy ca-certificates wget gnupg
+$APT update
+$APT install -y box64-android
 
-echo
-echo "===== LISTAS APT ====="
-ls -lah /var/lib/apt/lists/
-
-echo
-echo "===== FIM ====="
+command -v box64
+box64 -v
+echo "OK: Box64 instalado"
