@@ -5,15 +5,18 @@ set -eu
 
 echo "[PocketX86] Iniciando..."
 
-# Diretórios
 HOME_DIR="${POCKETX86_HOME:-}"
 ROOTFS="$HOME_DIR/runtime/rootfs"
 PREFIX="${POCKETX86_PREFIX:-$HOME_DIR/prefixes/default}"
 GAME_DIR="${POCKETX86_GAME_DIR:-}"
 GAME_NAME="${POCKETX86_GAME_NAME:-}"
-
-# Localização do PRoot
 PROOT="${POCKETX86_PROOT:-}"
+
+# Verificar diretórios
+if [ -z "$HOME_DIR" ] || [ ! -d "$ROOTFS" ]; then
+    echo "[PocketX86] ERRO: RootFS não encontrado."
+    exit 1
+fi
 
 if [ -z "$PROOT" ] || [ ! -f "$PROOT" ]; then
     echo "[PocketX86] ERRO: PRoot não encontrado."
@@ -21,21 +24,12 @@ if [ -z "$PROOT" ] || [ ! -f "$PROOT" ]; then
 fi
 
 if [ ! -x "$PROOT" ]; then
-    echo "[PocketX86] ERRO: PRoot sem permissão de execução."
+    echo "[PocketX86] ERRO: PRoot sem permissão."
     exit 1
 fi
 
-# Verificar RootFS
-if [ ! -x "$ROOTFS/usr/bin/env" ]; then
-    echo "[PocketX86] ERRO: Debian RootFS inválido."
-    exit 1
-fi
-
-# Verificar jogo
-EXE="${1:-}"
-
-if [ -z "$EXE" ] || [ ! -f "$EXE" ]; then
-    echo "[PocketX86] ERRO: Arquivo EXE não encontrado."
+if [ -z "$GAME_NAME" ] || [ ! -f "$GAME_DIR/$GAME_NAME" ]; then
+    echo "[PocketX86] ERRO: Jogo não encontrado."
     exit 1
 fi
 
@@ -46,9 +40,8 @@ mkdir -p "$PROOT_TMP_DIR"
 
 echo "[PocketX86] PRoot encontrado."
 echo "[PocketX86] RootFS encontrado."
-echo "[PocketX86] Preparando Wine..."
+echo "[PocketX86] Procurando Box64..."
 
-# Executar dentro do Debian
 exec "$PROOT" \
     --kill-on-exit \
     -0 \
@@ -61,18 +54,48 @@ exec "$PROOT" \
     -b "$PREFIX:/prefix" \
     -w /game \
     /usr/bin/env \
+    HOME=/root \
+    PATH=/usr/local/bin:/usr/bin:/bin:/pocketx86/bin \
     WINEPREFIX=/prefix \
     BOX64_LOG=0 \
     /bin/sh -c '
-        if ! command -v box64 >/dev/null 2>&1; then
-            echo "[PocketX86] ERRO: Box64 não encontrado."
+        echo "[PocketX86] Verificando Box64..."
+
+        BOX64_BIN=""
+
+        for candidate in \
+            /usr/bin/box64 \
+            /usr/local/bin/box64 \
+            /bin/box64 \
+            /pocketx86/bin/box64
+        do
+            if [ -x "$candidate" ] && [ -f "$candidate" ]; then
+                BOX64_BIN="$candidate"
+                break
+            fi
+        done
+
+        if [ -z "$BOX64_BIN" ]; then
+            echo "[PocketX86] ERRO: Box64 não instalado."
+            echo "[PocketX86] Locais verificados:"
+            echo "/usr/bin/box64"
+            echo "/usr/local/bin/box64"
+            echo "/bin/box64"
+            echo "/pocketx86/bin/box64"
             exit 1
         fi
 
-        if ! command -v wine >/dev/null 2>&1; then
+        echo "[PocketX86] Box64 encontrado: $BOX64_BIN"
+
+        WINE_BIN="$(command -v wine || true)"
+
+        if [ -z "$WINE_BIN" ]; then
             echo "[PocketX86] ERRO: Wine não encontrado."
             exit 1
         fi
 
-        exec box64 wine "/game/'"$GAME_NAME"'"
-    '
+        echo "[PocketX86] Wine encontrado: $WINE_BIN"
+        echo "[PocketX86] Iniciando jogo..."
+
+        exec "$BOX64_BIN" "$WINE_BIN" "/game/$1"
+    ' pocketx86 "$GAME_NAME"
