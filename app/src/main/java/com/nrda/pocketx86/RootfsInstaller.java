@@ -2,42 +2,37 @@
 package com.nrda.pocketx86;
 
 import android.content.Context;
+import android.system.ErrnoException;
 import android.system.Os;
-import android.util.Log;
 
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.zip.GZIPInputStream;
 
 public final class RootfsInstaller {
-
-    private static final String TAG = "PocketX86";
 
     private static final String ROOTFS_URL =
             "https://github.com/nrdavi4-hash/PocketX86/releases/download/rootfs-v1/PocketX86-rootfs-debian-arm64.tar.gz";
 
-    private final Context context;
+    private static volatile boolean cancelled = false;
+    private static volatile HttpURLConnection connection;
 
-    private final ExecutorService executor =
+    private static final ExecutorService EXECUTOR =
             Executors.newSingleThreadExecutor();
-
-    private final AtomicBoolean installing =
-            new AtomicBoolean(false);
-
-    private volatile HttpURLConnection connection;
 
     public interface Callback {
         void onProgress(String message);
@@ -45,7 +40,7 @@ public final class RootfsInstaller {
         void onError(String error);
     }
 
-    private static final class PendingHardLink {
+    private static class PendingHardLink {
         final File destination;
         final String target;
 
@@ -55,307 +50,584 @@ public final class RootfsInstaller {
         }
     }
 
-    public RootfsInstaller(Context context) {
-        this.context = context.getApplicationContext();
-    }
-
     public static File getRootfsDir(Context context) {
-        return RuntimeInstaller.getRootfs(context);
+        return new File(
+                context.getFilesDir(),
+                "pocketx86/runtime/rootfs"
+        );
     }
 
-    public void install(Callback callback) {
-        if (!installing.compareAndSet(false, true)) {
-            callback.onError("Instalação já está em andamento.");
-            return;
-        }
+    public static void install(Callback callback) {
+        cancelled = false;
 
-        executor.execute(() -> {
+        EXECUTOR.execute(() -> {
             try {
+                Context context = PocketX86Application.getContext();
+
+                if (context == null) {
+                    throw new IOException(
+                            "Contexto da aplicação indisponível."
+                    );
+                }
+
                 File rootfs = getRootfsDir(context);
+                File home = rootfs.getParentFile();
+
+                if (home == null) {
+                    throw new IOException(
+                            "Diretório do runtime inválido."
+                    );
+                }
+
+                if (!home.exists() && !home.mkdirs()) {
+                    throw new IOException(
+                            "Não foi possível criar o runtime."
+                    );
+                }
+
                 File archive = new File(
                         context.getCacheDir(),
                         "pocketx86-rootfs.tar.gz"
                 );
 
-                callback.onProgress("Baixando Debian ARM64...");
+                notifyProgress(
+                        callback,
+                        "Baixando Debian ARM64..."
+                );
 
-                download(archive);
+                download(archive, callback);
 
-                callback.onProgress("Download concluído.");
-                callback.onProgress("Extraindo Debian...");
+                checkCancelled();
+
+                notifyProgress(
+                        callback,
+                        "Preparando instalação do Debian..."
+                );
 
                 deleteDirectory(rootfs);
 
                 if (!rootfs.mkdirs()) {
-                    throw new IOException("Falha ao criar RootFS.");
+                    throw new IOException(
+                            "Não foi possível criar a pasta RootFS."
+                    );
                 }
 
                 extract(archive, rootfs, callback);
+
+                checkCancelled();
+
+                if (!archive.delete()) {
+                    archive.deleteOnExit();
+                }
+
                 validate(rootfs);
 
-                archive.delete();
+                notifyProgress(
+                        callback,
+                        "Debian ARM64 instalado com sucesso."
+                );
 
-                callback.onComplete(rootfs);
+                if (callback != null) {
+                    callback.onComplete(rootfs);
+                }
 
             } catch (Exception e) {
-                Log.e(TAG, "Erro RootFS", e);
-                callback.onError(
+                notifyError(
+                        callback,
                         e.getMessage() == null
-                                ? "Erro desconhecido."
+                                ? "Erro desconhecido na instalação."
                                 : e.getMessage()
                 );
-            } finally {
-                installing.set(false);
-                connection = null;
             }
         });
     }
 
-    private void download(File destination) throws IOException {
-        connection = (HttpURLConnection)
-                new URL(ROOTFS_URL).openConnection();
+    private static void download(
+            File destination,
+            Callback callback
+    ) throws IOException {
 
-        connection.setConnectTimeout(20000);
-        connection.setReadTimeout(30000);
+        URL url = new URL(ROOTFS_URL);
+
+        connection = (HttpURLConnection) url.openConnection();
+        connection.setConnectTimeout(30000);
+        connection.setReadTimeout(60000);
         connection.setInstanceFollowRedirects(true);
+        connection.setRequestProperty(
+                "User-Agent",
+                "PocketX86-Android"
+        );
 
         int response = connection.getResponseCode();
 
-        if (response != 200) {
-            throw new IOException("Erro HTTP: " + response);
+        if (response != HttpURLConnection.HTTP_OK) {
+            throw new IOException(
+                    "Falha no download. HTTP " + response
+            );
         }
+
+        long total = connection.getContentLengthLong();
+        long downloaded = 0;
 
         try (
                 InputStream input = new BufferedInputStream(
                         connection.getInputStream()
                 );
-                FileOutputStream output =
+                OutputStream output = new BufferedOutputStream(
                         new FileOutputStream(destination)
+                )
         ) {
-            byte[] buffer = new byte[65536];
-            int length;
+            byte[] buffer = new byte[32768];
+            int count;
 
-            while ((length = input.read(buffer)) != -1) {
-                output.write(buffer, 0, length);
+            while ((count = input.read(buffer)) != -1) {
+                checkCancelled();
+
+                output.write(buffer, 0, count);
+                downloaded += count;
+
+                if (total > 0) {
+                    int percent = (int) (
+                            downloaded * 100 / total
+                    );
+
+                    notifyProgress(
+                            callback,
+                            "Baixando Debian: " + percent + "%"
+                    );
+                }
             }
-            output.flush();
-        }
 
-        if (destination.length() == 0) {
-            throw new IOException("Download vazio.");
+            output.flush();
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+                connection = null;
+            }
         }
     }
 
-    private void extract(
+    private static void extract(
             File archive,
             File rootfs,
             Callback callback
     ) throws IOException {
 
-        List<PendingHardLink> hardLinks = new ArrayList<>();
+        List<PendingHardLink> hardLinks =
+                new ArrayList<>();
 
         try (
-                InputStream input = new BufferedInputStream(
-                        new java.io.FileInputStream(archive)
-                );
-                GZIPInputStream gzip = new GZIPInputStream(input);
-                TarArchiveInputStream tar =
-                        new TarArchiveInputStream(gzip)
-        ) {
-            TarArchiveEntry entry;
+                InputStream fileInput =
+                        new BufferedInputStream(
+                                new FileInputStream(archive)
+                        );
 
-            byte[] buffer = new byte[65536];
+                TarArchiveInputStream tar =
+                        new TarArchiveInputStream(
+                                new java.util.zip.GZIPInputStream(
+                                        fileInput
+                                )
+                        )
+        ) {
+
+            TarArchiveEntry entry;
+            int count = 0;
 
             while ((entry = tar.getNextTarEntry()) != null) {
-                File output = safeFile(rootfs, entry.getName());
+                checkCancelled();
+
+                File output = safeFile(
+                        rootfs,
+                        entry.getName()
+                );
 
                 if (entry.isDirectory()) {
-                    createDir(output);
-                    continue;
-                }
+                    if (!output.exists() && !output.mkdirs()) {
+                        throw new IOException(
+                                "Falha criando diretório: "
+                                        + output
+                        );
+                    }
 
-                createDir(output.getParentFile());
+                    setFileMode(
+                            output,
+                            entry.getMode() & 0777
+                    );
 
-                if (entry.isSymbolicLink()) {
+                } else if (entry.isSymbolicLink()) {
+
+                    File parent = output.getParentFile();
+
+                    if (parent != null
+                            && !parent.exists()
+                            && !parent.mkdirs()) {
+                        throw new IOException(
+                                "Falha criando diretório do link."
+                        );
+                    }
+
                     String target = entry.getLinkName();
 
-                    validateLink(output, target, rootfs);
-
-                    Os.symlink(target, output.getAbsolutePath());
-                    continue;
-                }
-
-                if (entry.isLink()) {
-                    hardLinks.add(new PendingHardLink(
+                    validateLink(
                             output,
-                            entry.getLinkName()
-                    ));
-                    continue;
-                }
+                            target
+                    );
 
-                if (!entry.isFile()) {
-                    continue;
-                }
+                    createSymlink(target, output);
 
-                try (FileOutputStream out =
-                             new FileOutputStream(output)) {
+                } else if (entry.isLink()) {
 
-                    int length;
+                    hardLinks.add(
+                            new PendingHardLink(
+                                    output,
+                                    entry.getLinkName()
+                            )
+                    );
 
-                    while ((length = tar.read(buffer)) != -1) {
-                        out.write(buffer, 0, length);
+                } else if (entry.isFile()) {
+
+                    File parent = output.getParentFile();
+
+                    if (parent != null
+                            && !parent.exists()
+                            && !parent.mkdirs()) {
+                        throw new IOException(
+                                "Falha criando diretório: "
+                                        + parent
+                        );
                     }
+
+                    writeFile(
+                            tar,
+                            output,
+                            entry.getMode() & 0777
+                    );
+
+                } else {
+                    // Ignora entradas especiais, como dispositivos.
+                    continue;
                 }
 
-                int mode = entry.getMode() & 0777;
+                count++;
 
-                if (mode == 0) {
-                    mode = 0644;
+                if (count % 500 == 0) {
+                    notifyProgress(
+                            callback,
+                            "Extraindo Debian: "
+                                    + count + " arquivos..."
+                    );
                 }
-
-                Os.chmod(output.getAbsolutePath(), mode);
             }
         }
 
-        callback.onProgress("Processando hardlinks...");
+        checkCancelled();
+
+        notifyProgress(
+                callback,
+                "Processando links internos..."
+        );
 
         for (PendingHardLink link : hardLinks) {
-            File source = safeFile(rootfs, link.target);
+            checkCancelled();
+
+            File source = safeFile(
+                    rootfs,
+                    link.target
+            );
 
             if (!source.isFile()) {
                 throw new IOException(
-                        "Hardlink não encontrado: " + link.target
+                        "Destino de hardlink não encontrado: "
+                                + link.target
                 );
             }
 
-            copyFile(source, link.destination);
-        }
+            File parent = link.destination.getParentFile();
 
-        callback.onProgress("Extração concluída.");
+            if (parent != null && !parent.exists()
+                    && !parent.mkdirs()) {
+                throw new IOException(
+                        "Não foi possível criar pasta do hardlink."
+                );
+            }
+
+            copyFile(
+                    source,
+                    link.destination
+            );
+        }
     }
 
-    private File safeFile(File root, String path)
-            throws IOException {
-
-        String normalized = path.replace('\\', '/');
-
-        while (normalized.startsWith("./")) {
-            normalized = normalized.substring(2);
-        }
-
-        if (normalized.startsWith("/")) {
-            throw new IOException("Caminho absoluto bloqueado.");
-        }
-
-        File result = new File(root, normalized);
-
-        String rootPath = root.getCanonicalPath();
-        String resultPath = result.getCanonicalPath();
-
-        if (!resultPath.startsWith(rootPath + File.separator)) {
-            throw new IOException("Caminho fora do RootFS.");
-        }
-
-        return result;
-    }
-
-    private void validateLink(
-            File link,
-            String target,
-            File root
+    private static void writeFile(
+            InputStream input,
+            File output,
+            int mode
     ) throws IOException {
 
-        File resolved = new File(link.getParentFile(), target);
+        try (
+                OutputStream out = new BufferedOutputStream(
+                        new FileOutputStream(output)
+                )
+        ) {
+            byte[] buffer = new byte[32768];
+            int count;
 
-        String rootPath = root.getCanonicalPath();
-        String targetPath = resolved.getCanonicalPath();
+            while ((count = input.read(buffer)) != -1) {
+                checkCancelled();
+                out.write(buffer, 0, count);
+            }
 
-        if (!targetPath.startsWith(rootPath + File.separator)
-                && !targetPath.equals(rootPath)) {
-            throw new IOException("Link simbólico fora do RootFS.");
+            out.flush();
         }
+
+        setFileMode(output, mode);
     }
 
-    private void copyFile(File source, File destination)
-            throws IOException {
-
-        createDir(destination.getParentFile());
+    private static void copyFile(
+            File source,
+            File destination
+    ) throws IOException {
 
         try (
                 InputStream input =
-                        new java.io.FileInputStream(source);
-                FileOutputStream output =
-                        new FileOutputStream(destination)
+                        new BufferedInputStream(
+                                new FileInputStream(source)
+                        );
+
+                OutputStream output =
+                        new BufferedOutputStream(
+                                new FileOutputStream(destination)
+                        )
         ) {
-            byte[] buffer = new byte[65536];
-            int length;
+            byte[] buffer = new byte[32768];
+            int count;
 
-            while ((length = input.read(buffer)) != -1) {
-                output.write(buffer, 0, length);
+            while ((count = input.read(buffer)) != -1) {
+                checkCancelled();
+                output.write(buffer, 0, count);
             }
+
+            output.flush();
         }
 
-        Os.chmod(destination.getAbsolutePath(), 0644);
+        setFileMode(destination, 0644);
     }
 
-    private void validate(File rootfs) throws IOException {
-        if (!new File(rootfs, "usr/bin/env").exists()) {
-            throw new IOException("/usr/bin/env não encontrado.");
+    private static File safeFile(
+            File root,
+            String path
+    ) throws IOException {
+
+        if (path == null || path.isEmpty()) {
+            throw new IOException("Caminho vazio no TAR.");
         }
 
-        if (!new File(rootfs, "bin/sh").exists()) {
-            throw new IOException("/bin/sh não encontrado.");
+        File output = new File(root, path);
+
+        String rootPath = root.getCanonicalPath();
+        String outputPath = output.getCanonicalPath();
+
+        if (!outputPath.equals(rootPath)
+                && !outputPath.startsWith(
+                        rootPath + File.separator
+                )) {
+            throw new IOException(
+                    "Caminho inválido no RootFS: " + path
+            );
+        }
+
+        return output;
+    }
+
+    private static void validateLink(
+            File output,
+            String target
+    ) throws IOException {
+
+        if (target == null || target.isEmpty()) {
+            throw new IOException(
+                    "Link simbólico sem destino."
+            );
+        }
+
+        File targetFile = new File(target);
+
+        File resolved = targetFile.isAbsolute()
+                ? targetFile
+                : new File(
+                        output.getParentFile(),
+                        target
+                );
+
+        String parentPath =
+                output.getParentFile().getCanonicalPath();
+
+        String targetPath =
+                resolved.getCanonicalPath();
+
+        // Links absolutos do Linux são permitidos apenas
+        // se apontarem para dentro do RootFS.
+        File root = output;
+
+        while (root.getParentFile() != null
+                && !root.getName().equals("rootfs")) {
+            root = root.getParentFile();
+        }
+
+        String rootPath = root.getCanonicalPath();
+
+        if (!targetPath.equals(rootPath)
+                && !targetPath.startsWith(
+                        rootPath + File.separator
+                )) {
+            throw new IOException(
+                    "Link simbólico fora do RootFS: "
+                            + target
+            );
         }
     }
 
-    private void createDir(File directory) throws IOException {
-        if (directory == null) return;
+    private static void createSymlink(
+            String target,
+            File output
+    ) throws IOException {
 
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw new IOException("Falha ao criar: " + directory);
+        try {
+            Os.symlink(
+                    target,
+                    output.getAbsolutePath()
+            );
+        } catch (ErrnoException e) {
+            throw new IOException(
+                    "Erro ao criar link simbólico: "
+                            + output,
+                    e
+            );
         }
     }
 
-    private void deleteDirectory(File file) throws IOException {
-        if (!file.exists()) return;
+    private static void setFileMode(
+            File file,
+            int mode
+    ) throws IOException {
 
-        if (isSymlink(file) || !file.isDirectory()) {
-            if (!file.delete()) {
-                throw new IOException("Falha ao remover: " + file);
-            }
+        try {
+            Os.chmod(
+                    file.getAbsolutePath(),
+                    mode
+            );
+        } catch (ErrnoException e) {
+            throw new IOException(
+                    "Erro ao definir permissões: "
+                            + file,
+                    e
+            );
+        }
+    }
+
+    private static void validate(
+            File rootfs
+    ) throws IOException {
+
+        File env = new File(
+                rootfs,
+                "usr/bin/env"
+        );
+
+        File shell = new File(
+                rootfs,
+                "bin/sh"
+        );
+
+        if (!env.exists()) {
+            throw new IOException(
+                    "RootFS inválido: /usr/bin/env ausente."
+            );
+        }
+
+        if (!shell.exists()) {
+            shell = new File(
+                    rootfs,
+                    "usr/bin/sh"
+            );
+        }
+
+        if (!shell.exists()) {
+            throw new IOException(
+                    "RootFS inválido: /bin/sh ausente."
+            );
+        }
+    }
+
+    private static void deleteDirectory(
+            File file
+    ) throws IOException {
+
+        if (file == null || !file.exists()) {
             return;
         }
 
-        File[] children = file.listFiles();
+        if (file.isDirectory() && !isSymlink(file)) {
+            File[] children = file.listFiles();
 
-        if (children != null) {
-            for (File child : children) {
-                deleteDirectory(child);
+            if (children != null) {
+                for (File child : children) {
+                    deleteDirectory(child);
+                }
             }
         }
 
         if (!file.delete()) {
-            throw new IOException("Falha ao remover: " + file);
-        }
-    }
-
-    private boolean isSymlink(File file) {
-        try {
-            return !file.getCanonicalPath().equals(
-                    file.getAbsolutePath()
+            throw new IOException(
+                    "Não foi possível apagar: " + file
             );
-        } catch (IOException e) {
-            return false;
         }
     }
 
-    public void cancel() {
-        HttpURLConnection current = connection;
+    private static boolean isSymlink(
+            File file
+    ) throws IOException {
 
-        if (current != null) {
-            current.disconnect();
+        File canonical = file.getCanonicalFile();
+        File absolute = file.getAbsoluteFile();
+
+        return !canonical.equals(absolute);
+    }
+
+    private static void checkCancelled()
+            throws IOException {
+
+        if (cancelled) {
+            throw new IOException(
+                    "Instalação cancelada."
+            );
         }
+    }
 
-        executor.shutdownNow();
+    private static void notifyProgress(
+            Callback callback,
+            String message
+    ) {
+        if (callback != null) {
+            callback.onProgress(message);
+        }
+    }
+
+    private static void notifyError(
+            Callback callback,
+            String message
+    ) {
+        if (callback != null) {
+            callback.onError(message);
+        }
+    }
+
+    public static void cancel() {
+        cancelled = true;
+
+        if (connection != null) {
+            connection.disconnect();
+            connection = null;
+        }
     }
 }
