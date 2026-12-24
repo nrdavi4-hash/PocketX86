@@ -35,6 +35,7 @@ public final class GameLauncher {
     private volatile Process runningProcess;
 
     public GameLauncher(Context context) {
+
         if (context == null) {
             throw new IllegalArgumentException(
                     "Context não pode ser nulo."
@@ -45,8 +46,7 @@ public final class GameLauncher {
     }
 
     /**
-     * Inicialização síncrona utilizada pela MainActivity.
-     * Retorna o processo para leitura dos logs.
+     * Inicialização síncrona.
      */
     public Process launch(Context ignored, Game game)
             throws IOException {
@@ -56,6 +56,12 @@ public final class GameLauncher {
         File home = getHome();
         File exe = new File(game.exePath);
         File gameDir = exe.getParentFile();
+
+        if (gameDir == null) {
+            throw new IOException(
+                    "Diretório do jogo inválido."
+            );
+        }
 
         File prefix = new File(
                 home,
@@ -74,6 +80,7 @@ public final class GameLauncher {
         );
 
         List<String> command = new ArrayList<>();
+
         command.add("/system/bin/sh");
         command.add(script.getAbsolutePath());
         command.add(exe.getAbsolutePath());
@@ -121,19 +128,14 @@ public final class GameLauncher {
                 String.valueOf(game.forceFullscreen)
         );
 
-        if (game.extraEnv != null) {
-            for (Map.Entry<String, String> entry :
-                    game.extraEnv.entrySet()) {
+        // extraEnv é String, não Map.
+        if (game.extraEnv != null
+                && !game.extraEnv.trim().isEmpty()) {
 
-                if (entry.getKey() != null
-                        && entry.getValue() != null) {
-
-                    env.put(
-                            entry.getKey(),
-                            entry.getValue()
-                    );
-                }
-            }
+            env.put(
+                    "POCKETX86_EXTRA_ENV",
+                    game.extraEnv.trim()
+            );
         }
 
         if (game.extraArgs != null
@@ -141,7 +143,7 @@ public final class GameLauncher {
 
             env.put(
                     "POCKETX86_EXTRA_ARGS",
-                    game.extraArgs
+                    game.extraArgs.trim()
             );
         }
 
@@ -167,6 +169,7 @@ public final class GameLauncher {
         executor.execute(() -> {
 
             try {
+
                 File home = getHome();
 
                 File script = new File(
@@ -184,9 +187,9 @@ public final class GameLauncher {
                         "runtime/bin/proot"
                 );
 
-                if (!exe.isFile()) {
+                if (!exe.isFile() || !exe.canRead()) {
                     throw new IOException(
-                            "Arquivo EXE não encontrado."
+                            "Arquivo EXE não encontrado ou ilegível."
                     );
                 }
 
@@ -261,6 +264,7 @@ public final class GameLauncher {
                 );
 
                 Process process = builder.start();
+
                 runningProcess = process;
 
                 mainHandler.post(() ->
@@ -279,6 +283,7 @@ public final class GameLauncher {
                     String line;
 
                     while ((line = reader.readLine()) != null) {
+
                         final String output = line;
 
                         mainHandler.post(() ->
@@ -377,6 +382,7 @@ public final class GameLauncher {
     }
 
     private File getHome() {
+
         return new File(
                 context.getFilesDir(),
                 "pocketx86"
@@ -401,6 +407,7 @@ public final class GameLauncher {
             Callback callback,
             String message
     ) {
+
         mainHandler.post(() ->
                 callback.onError(message)
         );
