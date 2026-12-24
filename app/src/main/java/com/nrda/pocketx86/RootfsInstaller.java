@@ -94,12 +94,18 @@ public final class RootfsInstaller {
                         "pocketx86-rootfs.tar.gz"
                 );
 
-                notifyProgress(callback, "Baixando Debian ARM64...");
+                notifyProgress(
+                        callback,
+                        "Baixando Debian ARM64..."
+                );
 
                 download(archive, callback);
                 checkCancelled();
 
-                notifyProgress(callback, "Preparando RootFS...");
+                notifyProgress(
+                        callback,
+                        "Preparando RootFS..."
+                );
 
                 deleteDirectory(rootfs);
 
@@ -109,14 +115,19 @@ public final class RootfsInstaller {
                     );
                 }
 
-                notifyProgress(callback, "Extraindo Debian...");
+                notifyProgress(
+                        callback,
+                        "Extraindo Debian..."
+                );
 
                 extract(archive, rootfs, callback);
 
                 checkCancelled();
                 validate(rootfs);
 
-                archive.delete();
+                if (!archive.delete()) {
+                    archive.deleteOnExit();
+                }
 
                 notifyProgress(
                         callback,
@@ -173,7 +184,6 @@ public final class RootfsInstaller {
                     InputStream input = new BufferedInputStream(
                             conn.getInputStream()
                     );
-
                     OutputStream output = new BufferedOutputStream(
                             new FileOutputStream(destination)
                     )
@@ -204,7 +214,10 @@ public final class RootfsInstaller {
 
         } finally {
             conn.disconnect();
-            connection = null;
+
+            if (connection == conn) {
+                connection = null;
+            }
         }
     }
 
@@ -264,7 +277,15 @@ public final class RootfsInstaller {
                         );
                     }
 
-                    validateLink(rootfs, output, entry.getLinkName());
+                    if (output.exists() || isSymlink(output)) {
+                        deleteDirectory(output);
+                    }
+
+                    validateLink(
+                            rootfs,
+                            output,
+                            entry.getLinkName()
+                    );
 
                     createSymlink(
                             entry.getLinkName(),
@@ -310,10 +331,18 @@ public final class RootfsInstaller {
             }
         }
 
+        notifyProgress(
+                callback,
+                "Processando hardlinks..."
+        );
+
         for (PendingHardLink link : hardLinks) {
             checkCancelled();
 
-            File source = safeFile(rootfs, link.target);
+            File source = safeFile(
+                    rootfs,
+                    link.target
+            );
 
             if (!source.isFile()) {
                 throw new IOException(
@@ -366,13 +395,14 @@ public final class RootfsInstaller {
     ) throws IOException {
 
         try (
-                InputStream input = new BufferedInputStream(
-                        new FileInputStream(source)
-                );
-
-                OutputStream output = new BufferedOutputStream(
-                        new FileOutputStream(destination)
-                )
+                InputStream input =
+                        new BufferedInputStream(
+                                new FileInputStream(source)
+                        );
+                OutputStream output =
+                        new BufferedOutputStream(
+                                new FileOutputStream(destination)
+                        )
         ) {
             byte[] buffer = new byte[32768];
             int count;
@@ -397,17 +427,23 @@ public final class RootfsInstaller {
             throw new IOException("Caminho vazio no TAR.");
         }
 
-        File output = new File(root, path);
+        String normalized = path.replace('\\', '/');
+
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+
+        File output = new File(root, normalized);
 
         String rootPath = root.getCanonicalPath();
-        String outputPath = output.getCanonicalPath();
+        String outputPath = output.getAbsolutePath();
 
         if (!outputPath.equals(rootPath)
                 && !outputPath.startsWith(
                         rootPath + File.separator
                 )) {
             throw new IOException(
-                    "Caminho inválido no TAR: " + path
+                    "Caminho fora do RootFS: " + path
             );
         }
 
@@ -424,11 +460,21 @@ public final class RootfsInstaller {
             throw new IOException("Link sem destino.");
         }
 
-        File targetFile = new File(target);
+        String normalized = target.replace('\\', '/');
 
-        File resolved = targetFile.isAbsolute()
-                ? new File(root, target.substring(1))
-                : new File(output.getParentFile(), target);
+        File resolved;
+
+        if (normalized.startsWith("/")) {
+            resolved = new File(
+                    root,
+                    normalized.substring(1)
+            );
+        } else {
+            resolved = new File(
+                    output.getParentFile(),
+                    normalized
+            );
+        }
 
         String rootPath = root.getCanonicalPath();
         String targetPath = resolved.getCanonicalPath();
@@ -449,7 +495,10 @@ public final class RootfsInstaller {
     ) throws IOException {
 
         try {
-            Os.symlink(target, output.getAbsolutePath());
+            Os.symlink(
+                    target,
+                    output.getAbsolutePath()
+            );
         } catch (ErrnoException e) {
             throw new IOException(
                     "Erro ao criar link: " + output,
@@ -464,7 +513,10 @@ public final class RootfsInstaller {
     ) throws IOException {
 
         try {
-            Os.chmod(file.getAbsolutePath(), mode);
+            Os.chmod(
+                    file.getAbsolutePath(),
+                    mode
+            );
         } catch (ErrnoException e) {
             throw new IOException(
                     "Erro ao definir permissões: " + file,
@@ -493,11 +545,19 @@ public final class RootfsInstaller {
                     "RootFS inválido: /bin/sh ausente."
             );
         }
+
+        if (!env.canExecute()) {
+            throw new IOException(
+                    "Permissão de execução ausente: /usr/bin/env"
+            );
+        }
     }
 
-    private void deleteDirectory(File file) throws IOException {
+    private void deleteDirectory(
+            File file
+    ) throws IOException {
 
-        if (file == null || !file.exists()) {
+        if (file == null || !file.exists() && !isSymlink(file)) {
             return;
         }
 
@@ -519,14 +579,22 @@ public final class RootfsInstaller {
     }
 
     private boolean isSymlink(File file) throws IOException {
-        return !file.getCanonicalFile().equals(
-                file.getAbsoluteFile()
-        );
+
+        if (file == null) {
+            return false;
+        }
+
+        File absolute = file.getAbsoluteFile();
+        File canonical = file.getCanonicalFile();
+
+        return !canonical.equals(absolute);
     }
 
     private void checkCancelled() throws IOException {
         if (cancelled) {
-            throw new IOException("Instalação cancelada.");
+            throw new IOException(
+                    "Instalação cancelada."
+            );
         }
     }
 
