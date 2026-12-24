@@ -1,34 +1,53 @@
-
 package com.nrda.pocketx86;
 
 import android.app.Activity;
-import android.os.Bundle;
+import android.app.AlertDialog;
 import android.content.Intent;
-import android.net.Uri;
-import android.provider.OpenableColumns;
 import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.view.Gravity;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.view.View;
+import android.widget.Toast;
 
-import java.io.File;
-import java.io.InputStream;
-import java.io.FileOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.util.List;
 
+/**
+ * Tela principal estilo Game Hub:
+ * - Biblioteca de jogos
+ * - Status do runtime
+ * - Adicionar EXE
+ * - Lançar com configurações
+ */
 public class MainActivity extends Activity {
+
     private static final int PICK_EXE = 1001;
 
-    private TextView status;
-    private TextView log;
+    private GameManager gameManager;
+    private SettingsManager settingsManager;
+    private TextView statusText;
+    private TextView runtimeStatus;
+    private LinearLayout gameList;
+    private TextView logView;
     private Button playButton;
-    private File selectedExe;
+    private Game selectedGame;
 
     static {
-        System.loadLibrary("pocketx86");
+        try {
+            System.loadLibrary("pocketx86");
+        } catch (UnsatisfiedLinkError ignored) {
+            // native opcional nesta fase
+        }
     }
 
     private native String nativeValidateExe(byte[] data);
@@ -36,71 +55,229 @@ public class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+
+        gameManager = new GameManager(this);
+        settingsManager = new SettingsManager(this);
+
         buildUi();
 
         try {
             RuntimeInstaller.installScripts(this);
-            appendLog("Scripts do PocketX86 preparados.");
+            appendLog("Scripts preparados.");
         } catch (Exception e) {
-            appendLog("Erro preparando scripts: " + e.getMessage());
+            appendLog("Erro nos scripts: " + e.getMessage());
         }
 
-        appendLog("PocketX86 iniciado.");
-        appendLog("Dispositivo: " + android.os.Build.MODEL);
+        refreshGameList();
+        checkRuntimeStatus();
+        appendLog("PocketX86 iniciado em " + android.os.Build.MODEL);
     }
 
     private void buildUi() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(24, 28, 24, 24);
-        page.setBackgroundColor(0xFF101820);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(20, 24, 20, 16);
+        root.setBackgroundColor(0xFF0D1117);
 
+        // Título
         TextView title = new TextView(this);
         title.setText("PocketX86");
-        title.setTextSize(28);
+        title.setTextSize(26);
         title.setTextColor(0xFFFFFFFF);
-        page.addView(title);
+        title.setPadding(0, 0, 0, 4);
+        root.addView(title);
 
-        status = new TextView(this);
-        status.setText("Nenhum jogo selecionado");
-        status.setTextColor(0xFFB8C7D1);
-        status.setPadding(0, 12, 0, 18);
-        page.addView(status);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("PC Games on Android · estilo Game Hub");
+        subtitle.setTextColor(0xFF8B949E);
+        subtitle.setTextSize(13);
+        subtitle.setPadding(0, 0, 0, 16);
+        root.addView(subtitle);
 
-        addButton(page, "Selecionar jogo EXE", v -> pickExe());
+        // Status do runtime
+        runtimeStatus = new TextView(this);
+        runtimeStatus.setTextColor(0xFFF0883E);
+        runtimeStatus.setTextSize(12);
+        runtimeStatus.setPadding(0, 0, 0, 12);
+        root.addView(runtimeStatus);
 
-        playButton = addButton(page, "JOGAR", v -> launchGame());
+        // Botões de ação
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button addBtn = makeButton("＋ Adicionar EXE", 0xFF238636);
+        addBtn.setOnClickListener(v -> pickExe());
+        actions.addView(addBtn, new LinearLayout.LayoutParams(0, -2, 1));
+
+        playButton = makeButton("▶ JOGAR", 0xFF1F6FEB);
         playButton.setEnabled(false);
+        playButton.setOnClickListener(v -> launchSelected());
+        actions.addView(playButton, new LinearLayout.LayoutParams(0, -2, 1));
 
+        root.addView(actions);
+
+        // Status do jogo selecionado
+        statusText = new TextView(this);
+        statusText.setText("Nenhum jogo selecionado");
+        statusText.setTextColor(0xFFB8C7D1);
+        statusText.setPadding(0, 14, 0, 8);
+        root.addView(statusText);
+
+        // Lista de jogos
+        TextView libTitle = new TextView(this);
+        libTitle.setText("BIBLIOTECA");
+        libTitle.setTextColor(0xFF63D5C7);
+        libTitle.setTextSize(12);
+        libTitle.setPadding(0, 8, 0, 6);
+        root.addView(libTitle);
+
+        gameList = new LinearLayout(this);
+        gameList.setOrientation(LinearLayout.VERTICAL);
+
+        ScrollView gameScroll = new ScrollView(this);
+        gameScroll.addView(gameList);
+        root.addView(gameScroll, new LinearLayout.LayoutParams(-1, 0, 1.2f));
+
+        // Log
         TextView logTitle = new TextView(this);
         logTitle.setText("LOG");
         logTitle.setTextColor(0xFF63D5C7);
-        logTitle.setPadding(0, 22, 0, 8);
-        page.addView(logTitle);
+        logTitle.setTextSize(12);
+        logTitle.setPadding(0, 12, 0, 4);
+        root.addView(logTitle);
 
-        log = new TextView(this);
-        log.setTextColor(0xFFE4EDF2);
-        log.setTextSize(13);
-        log.setTextIsSelectable(true);
+        logView = new TextView(this);
+        logView.setTextColor(0xFFE4EDF2);
+        logView.setTextSize(11);
+        logView.setTextIsSelectable(true);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(log);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        ScrollView logScroll = new ScrollView(this);
+        logScroll.addView(logView);
+        root.addView(logScroll, new LinearLayout.LayoutParams(-1, 0, 0.8f));
 
-        setContentView(page);
+        setContentView(root);
     }
 
-    private Button addButton(
-            LinearLayout parent,
-            String text,
-            View.OnClickListener listener) {
+    private Button makeButton(String text, int color) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(0xFFFFFFFF);
+        b.setBackgroundColor(color);
+        b.setAllCaps(false);
+        return b;
+    }
 
-        Button button = new Button(this);
-        button.setText(text);
-        button.setOnClickListener(listener);
-        parent.addView(button,
-                new LinearLayout.LayoutParams(-1, -2));
-        return button;
+    private void refreshGameList() {
+        gameList.removeAllViews();
+        List<Game> games = gameManager.getGames();
+
+        if (games.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Nenhum jogo ainda.\nToque em “Adicionar EXE”.");
+            empty.setTextColor(0xFF8B949E);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, 24, 0, 24);
+            gameList.addView(empty);
+            return;
+        }
+
+        for (final Game g : games) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(12, 10, 12, 10);
+            row.setBackgroundColor(
+                    selectedGame != null && selectedGame.id.equals(g.id)
+                            ? 0xFF1F2A3A : 0xFF161B22);
+
+            TextView name = new TextView(this);
+            name.setText(g.getDisplayName());
+            name.setTextColor(0xFFFFFFFF);
+            name.setTextSize(15);
+            row.addView(name);
+
+            TextView meta = new TextView(this);
+            meta.setText(g.box64Preset.label + " · " + g.graphicsBackend.label
+                    + " · " + g.prefixName);
+            meta.setTextColor(0xFF8B949E);
+            meta.setTextSize(11);
+            row.addView(meta);
+
+            row.setOnClickListener(v -> {
+                selectedGame = g;
+                statusText.setText("Selecionado: " + g.getDisplayName());
+                playButton.setEnabled(true);
+                refreshGameList();
+            });
+
+            row.setOnLongClickListener(v -> {
+                showGameOptions(g);
+                return true;
+            });
+
+            gameList.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            // espaçamento
+            View spacer = new View(this);
+            spacer.setMinimumHeight(6);
+            gameList.addView(spacer);
+        }
+    }
+
+    private void showGameOptions(final Game g) {
+        String[] options = {
+                "Jogar",
+                "Preset Performance",
+                "Preset Stability",
+                "Preset Compatibility",
+                "Usar DXVK",
+                "Usar WineD3D",
+                "Remover da biblioteca"
+        };
+
+        new AlertDialog.Builder(this)
+                .setTitle(g.getDisplayName())
+                .setItems(options, (d, which) -> {
+                    switch (which) {
+                        case 0:
+                            selectedGame = g;
+                            launchSelected();
+                            break;
+                        case 1:
+                            g.box64Preset = Game.Box64Preset.PERFORMANCE;
+                            gameManager.update(g);
+                            refreshGameList();
+                            break;
+                        case 2:
+                            g.box64Preset = Game.Box64Preset.STABILITY;
+                            gameManager.update(g);
+                            refreshGameList();
+                            break;
+                        case 3:
+                            g.box64Preset = Game.Box64Preset.COMPATIBILITY;
+                            gameManager.update(g);
+                            refreshGameList();
+                            break;
+                        case 4:
+                            g.graphicsBackend = Game.GraphicsBackend.DXVK;
+                            gameManager.update(g);
+                            refreshGameList();
+                            break;
+                        case 5:
+                            g.graphicsBackend = Game.GraphicsBackend.WINE_D3D;
+                            gameManager.update(g);
+                            refreshGameList();
+                            break;
+                        case 6:
+                            gameManager.remove(g.id);
+                            if (selectedGame != null && selectedGame.id.equals(g.id)) {
+                                selectedGame = null;
+                                playButton.setEnabled(false);
+                                statusText.setText("Nenhum jogo selecionado");
+                            }
+                            refreshGameList();
+                            break;
+                    }
+                })
+                .show();
     }
 
     private void pickExe() {
@@ -111,150 +288,149 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onActivityResult(
-            int requestCode, int resultCode, Intent data) {
-
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-
-        if (requestCode != PICK_EXE ||
-                resultCode != RESULT_OK ||
-                data == null) return;
+        if (requestCode != PICK_EXE || resultCode != RESULT_OK || data == null) return;
 
         Uri uri = data.getData();
         if (uri == null) return;
 
         try {
             String name = getFileName(uri);
-
             if (!name.toLowerCase().endsWith(".exe")) {
-                throw new IOException("Selecione um arquivo .exe.");
+                throw new IOException("Selecione um arquivo .exe");
             }
 
-            File games = new File(
-                    getFilesDir(), "pocketx86/games");
-
-            if (!games.exists() && !games.mkdirs()) {
-                throw new IOException("Não foi possível criar a pasta games.");
+            File gamesDir = new File(getFilesDir(), "pocketx86/games");
+            if (!gamesDir.exists() && !gamesDir.mkdirs()) {
+                throw new IOException("Não foi possível criar pasta de jogos");
             }
 
-            selectedExe = new File(games, name);
-
+            File dest = new File(gamesDir, name);
             ByteArrayOutputStream header = new ByteArrayOutputStream();
 
-            try (InputStream in = getContentResolver()
-                    .openInputStream(uri);
-                 FileOutputStream out =
-                    new FileOutputStream(selectedExe)) {
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(dest)) {
 
-                if (in == null) {
-                    throw new IOException("Não foi possível abrir o EXE.");
-                }
+                if (in == null) throw new IOException("Não foi possível abrir o arquivo");
 
-                byte[] buffer = new byte[8192];
-                int count;
-
-                while ((count = in.read(buffer)) != -1) {
-                    out.write(buffer, 0, count);
-
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
                     if (header.size() < 65536) {
-                        int allowed = Math.min(
-                                count, 65536 - header.size());
-                        header.write(buffer, 0, allowed);
+                        header.write(buf, 0, Math.min(n, 65536 - header.size()));
                     }
                 }
             }
 
-            String validation =
-                    nativeValidateExe(header.toByteArray());
-
-            if (validation.startsWith("ERRO:")) {
-                selectedExe.delete();
-                selectedExe = null;
-                throw new IOException(validation);
+            // Validação nativa opcional
+            try {
+                String validation = nativeValidateExe(header.toByteArray());
+                if (validation != null && validation.startsWith("ERRO:")) {
+                    dest.delete();
+                    throw new IOException(validation);
+                }
+                if (validation != null) appendLog(validation);
+            } catch (UnsatisfiedLinkError ignored) {
+                appendLog("Validação nativa indisponível (ok nesta fase).");
             }
 
-            status.setText("Selecionado: " + name);
-            appendLog(validation);
-            appendLog("Jogo copiado para: " +
-                    selectedExe.getAbsolutePath());
-
+            Game game = new Game(name.replace(".exe", "").replace(".EXE", ""), dest.getAbsolutePath());
+            gameManager.add(game);
+            selectedGame = game;
+            statusText.setText("Selecionado: " + game.getDisplayName());
             playButton.setEnabled(true);
+            refreshGameList();
+            appendLog("Jogo adicionado: " + game.getDisplayName());
 
         } catch (Exception e) {
-            selectedExe = null;
-            playButton.setEnabled(false);
             appendLog("Erro: " + e.getMessage());
+            Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
-    private String getFileName(Uri uri) {
-        String name = "game.exe";
-
-        try (Cursor cursor = getContentResolver()
-                .query(uri, null, null, null, null)) {
-
-            if (cursor != null &&
-                    cursor.moveToFirst()) {
-                int index = cursor.getColumnIndex(
-                        OpenableColumns.DISPLAY_NAME);
-
-                if (index >= 0) {
-                    name = cursor.getString(index);
-                }
-            }
-        } catch (Exception ignored) {
-        }
-
-        return name.replaceAll("[^a-zA-Z0-9._-]", "_");
-    }
-
-    private void launchGame() {
-        if (selectedExe == null || !selectedExe.isFile()) {
-            appendLog("Selecione um jogo primeiro.");
+    private void launchSelected() {
+        if (selectedGame == null || !selectedGame.isValid()) {
+            appendLog("Selecione um jogo válido primeiro.");
             return;
         }
 
         playButton.setEnabled(false);
-        status.setText("Iniciando jogo...");
+        statusText.setText("Iniciando: " + selectedGame.getDisplayName());
+        gameManager.markPlayed(selectedGame.id);
+
+        final Game game = selectedGame;
 
         new Thread(() -> {
             try {
-                Process process = new GameLauncher()
-                        .launch(this, selectedExe.getAbsolutePath());
+                Process process = new GameLauncher().launch(this, game);
 
-                try (java.io.BufferedReader reader =
-                        new java.io.BufferedReader(
-                        new java.io.InputStreamReader(
-                                process.getInputStream()))) {
-
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(process.getInputStream()))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        final String message = line;
-                        runOnUiThread(() -> appendLog(message));
+                        final String msg = line;
+                        runOnUiThread(() -> appendLog(msg));
                     }
                 }
 
-                int exitCode = process.waitFor();
-
+                int code = process.waitFor();
                 runOnUiThread(() -> {
-                    appendLog("Processo encerrado. Código: " + exitCode);
-                    status.setText("Jogo encerrado");
+                    appendLog("Processo encerrado (código " + code + ")");
+                    statusText.setText("Jogo encerrado");
                     playButton.setEnabled(true);
+                    refreshGameList();
                 });
 
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    appendLog("Falha ao iniciar: " + e.getMessage());
-                    status.setText("Não foi possível iniciar");
+                    appendLog("Falha: " + e.getMessage());
+                    statusText.setText("Falha ao iniciar");
                     playButton.setEnabled(true);
                 });
             }
         }).start();
     }
 
-    private void appendLog(String message) {
-        if (log != null) {
-            log.append("• " + message + "\n");
+    private void checkRuntimeStatus() {
+        File home = new File(getFilesDir(), "pocketx86");
+        File rootfsA = new File(home, "runtime/rootfs/usr/bin/env");
+        File rootfsB = new File(home, "rootfs/usr/bin/env");
+        File prootA = new File(home, "runtime/bin/proot");
+        File prootB = new File(home, "bin/proot");
+
+        boolean hasRootfs = rootfsA.isFile() || rootfsB.isFile();
+        boolean hasProot = prootA.canExecute() || prootB.canExecute();
+
+        if (hasRootfs && hasProot) {
+            runtimeStatus.setText("● Runtime detectado — pronto para tentar rodar jogos");
+            runtimeStatus.setTextColor(0xFF3FB950);
+        } else if (hasRootfs || hasProot) {
+            runtimeStatus.setText("◐ Runtime incompleto — falta RootFS ou PRoot");
+            runtimeStatus.setTextColor(0xFFF0883E);
+        } else {
+            runtimeStatus.setText("○ Runtime não instalado — o app só gerencia a biblioteca por enquanto");
+            runtimeStatus.setTextColor(0xFFF85149);
         }
+    }
+
+    private String getFileName(Uri uri) {
+        String name = "game.exe";
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) name = c.getString(idx);
+            }
+        } catch (Exception ignored) {
+        }
+        return name.replaceAll("[^a-zA-Z0-9._-]", "_");
+    }
+
+    private void appendLog(String message) {
+        if (logView == null) return;
+        String time = new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.getDefault()).format(new java.util.Date());
+        logView.append("[" + time + "] " + message + "\n");
     }
 }

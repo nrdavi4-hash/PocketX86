@@ -1,34 +1,54 @@
 package com.nrda.pocketx86;
 
 import android.content.Context;
+
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.io.IOException;
+import java.io.InputStream;
 
 /**
- * Prepara a estrutura privada e copia scripts empacotados em assets/pocketx86/scripts.
- * Não baixa nem fabrica binários de terceiros. O runtime deve ser provisionado
- * por um instalador separado e validado antes de habilitar o launcher.
+ * Copia os scripts do runtime dos assets para o armazenamento privado do app.
+ * Não baixa binários de terceiros — o rootfs/Box64/Wine devem ser provisionados
+ * por um instalador separado e validado.
  */
 public final class RuntimeInstaller {
+
     private RuntimeInstaller() {}
+
+    private static final String[] SCRIPTS = {
+            "run-exe.sh",
+            "common.sh",
+            "check-runtime.sh",
+            "create-prefix.sh"
+    };
 
     public static File installScripts(Context context) throws IOException {
         File home = new File(context.getFilesDir(), "pocketx86");
         File scripts = new File(home, "scripts");
         if (!scripts.exists() && !scripts.mkdirs()) {
-            throw new IOException("Não foi possível criar diretório do runtime.");
+            throw new IOException("Não foi possível criar diretório de scripts.");
         }
-        copyAsset(context, "pocketx86/scripts/run-exe.sh",
-                new File(scripts, "run-exe.sh"));
-        copyAsset(context, "pocketx86/scripts/check-runtime.sh",
-                new File(scripts, "check-runtime.sh"));
-        copyAsset(context, "pocketx86/scripts/common.sh",
-                new File(scripts, "common.sh"));
-        new File(scripts, "run-exe.sh").setExecutable(true, true);
-        new File(scripts, "check-runtime.sh").setExecutable(true, true);
-        new File(scripts, "common.sh").setReadable(true, true);
+
+        // Pastas padrão
+        new File(home, "games").mkdirs();
+        new File(home, "prefixes/default").mkdirs();
+        new File(home, "dxvk").mkdirs();
+        new File(home, "vkd3d").mkdirs();
+
+        for (String name : SCRIPTS) {
+            File target = new File(scripts, name);
+            try {
+                copyAsset(context, "pocketx86/scripts/" + name, target);
+                target.setExecutable(true, true);
+            } catch (IOException e) {
+                // Alguns scripts podem não existir ainda — não quebra tudo
+                if ("run-exe.sh".equals(name) || "common.sh".equals(name)) {
+                    throw e;
+                }
+            }
+        }
+
         return home;
     }
 
@@ -42,7 +62,9 @@ public final class RuntimeInstaller {
              FileOutputStream out = new FileOutputStream(target)) {
             byte[] buffer = new byte[8192];
             int n;
-            while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+            while ((n = in.read(buffer)) != -1) {
+                out.write(buffer, 0, n);
+            }
         }
     }
 }
