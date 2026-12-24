@@ -3,46 +3,76 @@
 
 set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-. "$SCRIPT_DIR/common.sh"
+echo "[PocketX86] Iniciando..."
 
+# Diretórios
+HOME_DIR="${POCKETX86_HOME:-}"
+ROOTFS="$HOME_DIR/runtime/rootfs"
+PREFIX="${POCKETX86_PREFIX:-$HOME_DIR/prefixes/default}"
+GAME_DIR="${POCKETX86_GAME_DIR:-}"
+GAME_NAME="${POCKETX86_GAME_NAME:-}"
+
+# Localização do PRoot
+PROOT="${POCKETX86_PROOT:-}"
+
+if [ -z "$PROOT" ] || [ ! -f "$PROOT" ]; then
+    echo "[PocketX86] ERRO: PRoot não encontrado."
+    exit 1
+fi
+
+if [ ! -x "$PROOT" ]; then
+    echo "[PocketX86] ERRO: PRoot sem permissão de execução."
+    exit 1
+fi
+
+# Verificar RootFS
+if [ ! -x "$ROOTFS/usr/bin/env" ]; then
+    echo "[PocketX86] ERRO: Debian RootFS inválido."
+    exit 1
+fi
+
+# Verificar jogo
 EXE="${1:-}"
 
-[ -n "$EXE" ] || {
-    echo "Uso: run-exe.sh /caminho/jogo.exe"
+if [ -z "$EXE" ] || [ ! -f "$EXE" ]; then
+    echo "[PocketX86] ERRO: Arquivo EXE não encontrado."
     exit 1
-}
-
-[ -f "$EXE" ] || {
-    echo "Executável não encontrado: $EXE"
-    exit 1
-}
-
-GAME_DIR="$(dirname "$EXE")"
-GAME_NAME="$(basename "$EXE")"
-
-PREFIX="${POCKETX86_PREFIX:-$POCKETX86_HOME/prefixes/default}"
+fi
 
 mkdir -p "$PREFIX"
 
-export PROOT_NO_SECCOMP=1
+export PROOT_TMP_DIR="${PROOT_TMP_DIR:-$HOME_DIR/proot-tmp}"
+mkdir -p "$PROOT_TMP_DIR"
 
-echo "[PocketX86] Preparando jogo..."
-echo "[PocketX86] Executável: $GAME_NAME"
+echo "[PocketX86] PRoot encontrado."
+echo "[PocketX86] RootFS encontrado."
+echo "[PocketX86] Preparando Wine..."
 
-"$PX_PROOT" \
+# Executar dentro do Debian
+exec "$PROOT" \
+    --kill-on-exit \
     -0 \
-    -r "$PX_ROOTFS" \
+    -r "$ROOTFS" \
     -b /dev \
     -b /proc \
     -b /sys \
-    -b "$GAME_DIR:/mnt/game" \
-    -b "$PREFIX:/mnt/prefix" \
+    -b "$HOME_DIR:/pocketx86" \
+    -b "$GAME_DIR:/game" \
+    -b "$PREFIX:/prefix" \
+    -w /game \
     /usr/bin/env \
-    HOME=/root \
-    WINEPREFIX=/mnt/prefix \
+    WINEPREFIX=/prefix \
     BOX64_LOG=0 \
-    WINEDEBUG=-all \
-    "$PX_BOX64_GUEST" \
-    "$PX_WINE_GUEST" \
-    "/mnt/game/$GAME_NAME"
+    /bin/sh -c '
+        if ! command -v box64 >/dev/null 2>&1; then
+            echo "[PocketX86] ERRO: Box64 não encontrado."
+            exit 1
+        fi
+
+        if ! command -v wine >/dev/null 2>&1; then
+            echo "[PocketX86] ERRO: Wine não encontrado."
+            exit 1
+        fi
+
+        exec box64 wine "/game/'"$GAME_NAME"'"
+    '
