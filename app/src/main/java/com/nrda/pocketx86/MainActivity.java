@@ -46,6 +46,8 @@ public class MainActivity extends Activity {
     private volatile Process runningProcess;
     private volatile boolean launching = false;
 
+    private RootfsInstaller rootfsInstaller;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -169,7 +171,6 @@ public class MainActivity extends Activity {
         );
     }
 
-    // Abre o seletor de arquivos Android
     private void openExePicker() {
 
         Intent intent = new Intent(
@@ -222,16 +223,12 @@ public class MainActivity extends Activity {
         }
 
         if (data == null || data.getData() == null) {
-
             appendLog("Nenhum arquivo selecionado.");
             return;
         }
 
-        Uri uri = data.getData();
-
         try {
-
-            importExe(uri);
+            importExe(data.getData());
 
         } catch (Exception e) {
 
@@ -240,7 +237,6 @@ public class MainActivity extends Activity {
                     : e.getMessage();
 
             setStatus("Falha ao importar EXE.");
-
             appendLog("ERRO NA IMPORTAÇÃO: " + error);
 
             android.util.Log.e(
@@ -251,7 +247,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Importa o EXE para o armazenamento interno
     private void importExe(Uri uri) throws Exception {
 
         String fileName = getFileName(uri);
@@ -271,13 +266,9 @@ public class MainActivity extends Activity {
                 "pocketx86"
         );
 
-        File gamesDir = new File(
-                home,
-                "games"
-        );
+        File gamesDir = new File(home, "games");
 
         if (!gamesDir.exists() && !gamesDir.mkdirs()) {
-
             throw new Exception(
                     "Não foi possível criar a pasta games."
             );
@@ -290,10 +281,7 @@ public class MainActivity extends Activity {
                         "_"
                 );
 
-        File destination = new File(
-                gamesDir,
-                safeName
-        );
+        File destination = new File(gamesDir, safeName);
 
         boolean imported = false;
 
@@ -304,7 +292,7 @@ public class MainActivity extends Activity {
 
             if (source == null) {
                 throw new Exception(
-                        "Não foi possível abrir o arquivo selecionado."
+                        "Não foi possível abrir o arquivo."
                 );
             }
 
@@ -325,15 +313,13 @@ public class MainActivity extends Activity {
                 output.flush();
             }
 
-            if (!destination.exists() ||
-                    destination.length() < 2) {
-
+            if (!destination.exists()
+                    || destination.length() < 2) {
                 throw new Exception(
                         "Arquivo vazio ou inválido."
                 );
             }
 
-            // Verifica assinatura MZ do executável
             try (
                     FileInputStream check =
                             new FileInputStream(destination)
@@ -343,7 +329,6 @@ public class MainActivity extends Activity {
                 int second = check.read();
 
                 if (first != 'M' || second != 'Z') {
-
                     throw new Exception(
                             "Assinatura EXE MZ inválida."
                     );
@@ -355,17 +340,13 @@ public class MainActivity extends Activity {
                     destination.getAbsolutePath()
             );
 
-            boolean added = gameManager.add(game);
-
-            if (!added) {
-
+            if (!gameManager.add(game)) {
                 throw new Exception(
                         "GameManager não conseguiu adicionar o jogo."
                 );
             }
 
             imported = true;
-
             selectedGame = game;
 
             refreshGames();
@@ -373,34 +354,21 @@ public class MainActivity extends Activity {
             setStatus("EXE importado com sucesso!");
 
             appendLog("Jogo adicionado: " + fileName);
-
-            appendLog(
-                    "Local: " + destination.getAbsolutePath()
-            );
-
-            appendLog(
-                    "Tamanho: " + destination.length() + " bytes"
-            );
+            appendLog("Local: " + destination.getAbsolutePath());
+            appendLog("Tamanho: " + destination.length() + " bytes");
 
         } finally {
 
             if (!imported && destination.exists()) {
-                if (!destination.delete()) {
-                    android.util.Log.w(
-                            "PocketX86",
-                            "Não foi possível remover arquivo temporário."
-                    );
-                }
+                // Remove somente o arquivo que falhou na importação.
+                destination.delete();
             }
         }
     }
 
-    // Obtém o nome real usando o provedor de arquivos Android
     private String getFileName(Uri uri) {
 
-        if (uri == null) {
-            return null;
-        }
+        if (uri == null) return null;
 
         Cursor cursor = null;
 
@@ -426,9 +394,7 @@ public class MainActivity extends Activity {
 
                     String name = cursor.getString(column);
 
-                    if (name != null &&
-                            !name.trim().isEmpty()) {
-
+                    if (name != null && !name.trim().isEmpty()) {
                         return name.trim();
                     }
                 }
@@ -438,7 +404,7 @@ public class MainActivity extends Activity {
 
             android.util.Log.e(
                     "PocketX86",
-                    "Erro obtendo nome do arquivo",
+                    "Erro obtendo nome",
                     e
             );
 
@@ -449,12 +415,9 @@ public class MainActivity extends Activity {
             }
         }
 
-        // Alternativa para provedores que não retornam DISPLAY_NAME
         String path = uri.getLastPathSegment();
 
-        if (path == null || path.trim().isEmpty()) {
-            return null;
-        }
+        if (path == null) return null;
 
         path = Uri.decode(path);
 
@@ -473,7 +436,6 @@ public class MainActivity extends Activity {
         return path.trim().isEmpty() ? null : path.trim();
     }
 
-    // Atualiza a biblioteca visual
     private void refreshGames() {
 
         gameList.removeAllViews();
@@ -483,21 +445,14 @@ public class MainActivity extends Activity {
         if (games.isEmpty()) {
 
             TextView empty = new TextView(this);
-
-            empty.setText(
-                    "Biblioteca vazia. Adicione um EXE."
-            );
-
+            empty.setText("Biblioteca vazia. Adicione um EXE.");
             empty.setTextSize(14);
 
             gameList.addView(empty);
 
             selectedGame = null;
 
-            selectedText.setText(
-                    "Nenhum jogo selecionado."
-            );
-
+            selectedText.setText("Nenhum jogo selecionado.");
             playButton.setEnabled(false);
 
             return;
@@ -530,11 +485,8 @@ public class MainActivity extends Activity {
         }
 
         if (selectedGame == null) {
-
             selectGame(games.get(0));
-
         } else {
-
             updateSelectedDisplay();
         }
     }
@@ -554,10 +506,7 @@ public class MainActivity extends Activity {
 
         if (selectedGame == null) {
 
-            selectedText.setText(
-                    "Nenhum jogo selecionado."
-            );
-
+            selectedText.setText("Nenhum jogo selecionado.");
             playButton.setEnabled(false);
 
             return;
@@ -575,25 +524,13 @@ public class MainActivity extends Activity {
         );
     }
 
-    // Inicia o jogo selecionado
+    // Verifica e instala o Debian antes de iniciar o jogo.
     private void launchSelected() {
 
-        if (launching) {
-            return;
-        }
+        if (launching) return;
 
-        if (selectedGame == null) {
-
-            setStatus("Selecione um jogo primeiro.");
-            return;
-        }
-
-        if (!selectedGame.isValid()) {
-
-            setStatus(
-                    "O arquivo EXE não existe ou não pode ser lido."
-            );
-
+        if (selectedGame == null || !selectedGame.isValid()) {
+            setStatus("Selecione um EXE válido.");
             return;
         }
 
@@ -604,15 +541,79 @@ public class MainActivity extends Activity {
         playButton.setEnabled(false);
         stopButton.setEnabled(false);
 
-        setStatus(
-                "Iniciando " + game.getDisplayName() + "..."
-        );
-
+        setStatus("Verificando RootFS...");
         appendLog("Preparando runtime...");
 
-        appendLog(
-                "Executável: " + game.exePath
+        File env = new File(
+                getFilesDir(),
+                "pocketx86/runtime/rootfs/usr/bin/env"
         );
+
+        if (env.isFile() && env.canRead()) {
+
+            appendLog("RootFS Debian encontrado.");
+            startGameProcess(game);
+            return;
+        }
+
+        appendLog("RootFS Debian não encontrado.");
+        appendLog("Iniciando instalação automática...");
+
+        rootfsInstaller = new RootfsInstaller(
+                getApplicationContext()
+        );
+
+        rootfsInstaller.install(
+                new RootfsInstaller.Callback() {
+
+                    @Override
+                    public void onProgress(
+                            String message,
+                            int percent
+                    ) {
+
+                        appendLog(
+                                message + " (" + percent + "%)"
+                        );
+
+                        setStatus(message);
+                    }
+
+                    @Override
+                    public void onSuccess(File installedRootfs) {
+
+                        appendLog(
+                                "Debian ARM64 instalado em: "
+                                        + installedRootfs.getAbsolutePath()
+                        );
+
+                        rootfsInstaller = null;
+
+                        startGameProcess(game);
+                    }
+
+                    @Override
+                    public void onError(String error) {
+
+                        rootfsInstaller = null;
+                        launching = false;
+
+                        appendLog("ERRO ROOTFS: " + error);
+
+                        setStatus(
+                                "Falha ao instalar Debian."
+                        );
+
+                        updateSelectedDisplay();
+                    }
+                }
+        );
+    }
+
+    // Executa o jogo usando GameLauncher.
+    private void startGameProcess(Game game) {
+
+        appendLog("Verificando PRoot e runtime...");
 
         new Thread(() -> {
 
@@ -635,9 +636,7 @@ public class MainActivity extends Activity {
 
                     stopButton.setEnabled(true);
 
-                    setStatus(
-                            "Processo iniciado. Aguardando saída..."
-                    );
+                    setStatus("Processo iniciado.");
 
                     appendLog("Processo iniciado.");
                 });
@@ -677,6 +676,14 @@ public class MainActivity extends Activity {
 
                 gameManager.markPlayed(game.id);
 
+            } catch (InterruptedException e) {
+
+                Thread.currentThread().interrupt();
+
+                runOnUiThread(() ->
+                        appendLog("Inicialização interrompida.")
+                );
+
             } catch (Exception e) {
 
                 String error = e.getMessage() == null
@@ -687,9 +694,7 @@ public class MainActivity extends Activity {
 
                     appendLog("ERRO: " + error);
 
-                    setStatus(
-                            "Falha ao iniciar o jogo."
-                    );
+                    setStatus("Falha ao iniciar o jogo.");
                 });
 
                 android.util.Log.e(
@@ -714,17 +719,13 @@ public class MainActivity extends Activity {
         }, "PocketX86-Launcher").start();
     }
 
-    // Solicita encerramento do processo
     private void stopGame() {
 
         Process process = runningProcess;
 
         if (process == null) {
 
-            setStatus(
-                    "Nenhum processo em execução."
-            );
-
+            setStatus("Nenhum processo em execução.");
             return;
         }
 
@@ -770,10 +771,7 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
 
             if (statusText != null) {
-
-                statusText.setText(
-                        "Status: " + message
-                );
+                statusText.setText("Status: " + message);
             }
         });
     }
@@ -782,23 +780,22 @@ public class MainActivity extends Activity {
 
         runOnUiThread(() -> {
 
-            if (logText == null) {
-                return;
-            }
+            if (logText == null) return;
 
             String old = logText.getText().toString();
 
-            logText.setText(
-                    old + "\n" + message
-            );
+            logText.setText(old + "\n" + message);
         });
     }
 
     @Override
     protected void onDestroy() {
 
-        super.onDestroy();
+        if (rootfsInstaller != null) {
+            rootfsInstaller.cancel();
+            rootfsInstaller = null;
+        }
 
-        // Não encerra automaticamente o processo do jogo.
+        super.onDestroy();
     }
 }
