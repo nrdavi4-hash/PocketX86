@@ -8,14 +8,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.Arrays;
 
 public final class RuntimeInstaller {
 
     private static final String TAG = "PocketX86";
-
-    private static final String ASSET_BASE =
-            "pocketx86/";
 
     private static final String[] SCRIPTS = {
             "common.sh",
@@ -27,116 +23,78 @@ public final class RuntimeInstaller {
             "fix-rootfs.sh"
     };
 
-    private RuntimeInstaller() {
+    private RuntimeInstaller() {}
+
+    public static File getHome(Context context) {
+        return new File(context.getFilesDir(), "pocketx86");
+    }
+
+    public static File getRootfs(Context context) {
+        return new File(getHome(context), "runtime/rootfs");
+    }
+
+    public static File getScripts(Context context) {
+        return new File(getHome(context), "scripts");
     }
 
     public static void install(Context context) throws IOException {
-        File home = new File(
-                context.getFilesDir(),
-                "pocketx86"
-        );
+        File home = getHome(context);
 
-        createDirectory(home);
+        createDir(home);
+        createDir(new File(home, "runtime"));
+        createDir(getRootfs(context));
+        createDir(new File(home, "runtime/bin"));
+        createDir(new File(home, "games"));
+        createDir(new File(home, "prefixes/default"));
+        createDir(new File(home, "dxvk/x64"));
+        createDir(new File(home, "vkd3d/x64"));
 
-        File scriptsDir = new File(home, "scripts");
-        File runtimeDir = new File(home, "runtime");
-        File rootfsDir = new File(runtimeDir, "rootfs");
-        File binDir = new File(runtimeDir, "bin");
-        File gamesDir = new File(home, "games");
-        File prefixesDir = new File(home, "prefixes");
-        File defaultPrefix = new File(prefixesDir, "default");
-        File dxvkDir = new File(home, "dxvk/x64");
-        File vkd3dDir = new File(home, "vkd3d/x64");
-
-        createDirectory(scriptsDir);
-        createDirectory(runtimeDir);
-        createDirectory(rootfsDir);
-        createDirectory(binDir);
-        createDirectory(gamesDir);
-        createDirectory(prefixesDir);
-        createDirectory(defaultPrefix);
-        createDirectory(dxvkDir);
-        createDirectory(vkd3dDir);
-
-        copyScripts(context, scriptsDir);
-
+        installScripts(context);
         verifyProot(context);
 
-        Log.i(TAG, "Runtime PocketX86 preparado.");
-        Log.i(TAG, "Diretório: " + home.getAbsolutePath());
+        Log.i(TAG, "Runtime instalado.");
     }
 
-    private static void copyScripts(
-            Context context,
-            File destination
-    ) throws IOException {
-
-        for (String script : SCRIPTS) {
-            File output = new File(destination, script);
-
-            copyAsset(
-                    context,
-                    ASSET_BASE + "scripts/" + script,
-                    output
-            );
-
-            boolean executable = output.setExecutable(true, false);
-
-            Log.i(
-                    TAG,
-                    "Script instalado: " + script +
-                            " | executável: " + executable
-            );
-        }
-    }
-
-    private static void copyAsset(
-            Context context,
-            String assetPath,
-            File output
-    ) throws IOException {
-
-        File parent = output.getParentFile();
-
-        if (parent != null) {
-            createDirectory(parent);
-        }
-
-        try (
-                InputStream input =
-                        context.getAssets().open(assetPath);
-
-                FileOutputStream out =
-                        new FileOutputStream(output)
-        ) {
-            byte[] buffer = new byte[8192];
-            int length;
-
-            while ((length = input.read(buffer)) != -1) {
-                out.write(buffer, 0, length);
-            }
-
-            out.flush();
-        }
-
-        Log.i(TAG, "Copiado: " + assetPath);
-    }
-
-    private static void createDirectory(File directory)
+    public static void installScripts(Context context)
             throws IOException {
 
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw new IOException(
-                    "Não foi possível criar: " +
-                            directory.getAbsolutePath()
-            );
+        File scripts = getScripts(context);
+        createDir(scripts);
+
+        for (String name : SCRIPTS) {
+            File output = new File(scripts, name);
+
+            try (
+                    InputStream input = context.getAssets().open(
+                            "pocketx86/scripts/" + name
+                    );
+                    FileOutputStream out = new FileOutputStream(output)
+            ) {
+                byte[] buffer = new byte[8192];
+                int length;
+
+                while ((length = input.read(buffer)) != -1) {
+                    out.write(buffer, 0, length);
+                }
+
+                out.flush();
+            }
+
+            if (!output.setExecutable(true, false)) {
+                Log.w(TAG, "Não foi possível marcar script executável: " + name);
+            }
+
+            Log.i(TAG, "Script instalado: " + name);
+        }
+    }
+
+    private static void createDir(File dir) throws IOException {
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Falha ao criar: " + dir);
         }
 
-        if (!directory.isDirectory()) {
-            throw new IOException(
-                    "O caminho não é uma pasta: " +
-                            directory.getAbsolutePath()
-            );
+        if (!dir.isDirectory()) {
+            throw new IOException("Não é uma pasta: " + dir);
         }
     }
 
@@ -147,56 +105,19 @@ public final class RuntimeInstaller {
         );
 
         if (proot.isFile() && proot.canExecute()) {
-            Log.i(TAG, "PRoot ARM64 encontrado: " +
-                    proot.getAbsolutePath());
+            Log.i(TAG, "PRoot encontrado: " + proot);
         } else {
-            Log.e(TAG, "PRoot ARM64 ausente ou sem permissão: " +
-                    proot.getAbsolutePath());
+            Log.e(TAG, "PRoot ausente ou sem execução: " + proot);
         }
     }
 
-    public static File getHome(Context context) {
-        return new File(
-                context.getFilesDir(),
-                "pocketx86"
-        );
-    }
-
-    public static File getRootfs(Context context) {
-        return new File(
-                getHome(context),
-                "runtime/rootfs"
-        );
-    }
-
-    public static File getScripts(Context context) {
-        return new File(
-                getHome(context),
-                "scripts"
-        );
-    }
-
     public static boolean isInstalled(Context context) {
-        File home = getHome(context);
+        File rootfs = getRootfs(context);
+        File run = new File(getScripts(context), "run-exe.sh");
+        File fix = new File(getScripts(context), "fix-rootfs.sh");
 
-        File rootfs = new File(
-                home,
-                "runtime/rootfs"
-        );
-
-        File runScript = new File(
-                home,
-                "scripts/run-exe.sh"
-        );
-
-        File fixScript = new File(
-                home,
-                "scripts/fix-rootfs.sh"
-        );
-
-        return home.isDirectory()
-                && rootfs.isDirectory()
-                && runScript.isFile()
-                && fixScript.isFile();
+        return rootfs.isDirectory()
+                && run.isFile()
+                && fix.isFile();
     }
 }
