@@ -2,221 +2,129 @@
 package com.nrda.pocketx86;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class GameLauncher {
 
-    public Process launch(Context context, Game game) throws Exception {
+    public interface Callback {
+        void onStarted(String message);
+        void onError(String error);
+        void onOutput(String output);
+        void onFinished(int exitCode);
+    }
 
-        if (game == null || !game.isValid()) {
-            throw new Exception("Arquivo EXE inválido ou não encontrado.");
-        }
+    private final Context context;
+    private final ExecutorService executor =
+            Executors.newSingleThreadExecutor();
+    private final Handler mainHandler =
+            new Handler(Looper.getMainLooper());
 
-        File home = new File(context.getFilesDir(), "pocketx86");
+    private Process runningProcess;
 
-        File rootfs = resolveRootfs(home);
-        File proot = resolveProot(home);
+    public GameLauncher(Context context) {
+        this.context = context.getApplicationContext();
+    }
 
-        File box64 = new File(rootfs, "usr/bin/box64");
+    public void launch(File exe, Callback callback) {
+        executor.execute(() -> {
+            try {
+                File home = new File(
+                        context.getFilesDir(), "pocketx86");
 
-        if (!box64.isFile()) {
-            box64 = new File(rootfs, "usr/local/bin/box64");
-        }
+                File runtime = new File(home, "runtime");
+                File rootfs = new File(runtime, "rootfs");
+                File proot = new File(runtime, "bin/proot");
+                File script = new File(home, "scripts/run-exe.sh");
 
-        File wine = new File(rootfs, "opt/wine/bin/wine");
-        File script = new File(home, "scripts/run-exe.sh");
+                if (!exe.exists() || !exe.isFile()) {
+                    throw new Exception("Arquivo EXE não encontrado.");
+                }
 
-        if (!proot.canExecute()) {
-            throw new Exception("PRoot ausente ou sem permissão.");
-        }
+                if (!rootfs.isDirectory()) {
+                    throw new Exception("RootFS não instalado.");
+                }
 
-        if (!new File(rootfs, "usr/bin/env").isFile()) {
-            throw new Exception("RootFS inválido ou incompleto.");
-        }
+                if (!proot.canExecute()) {
+                    throw new Exception("PRoot ausente ou sem permissão.");
+                }
 
-        if (!box64.isFile()) {
-            throw new Exception("Box64 não encontrado.");
-        }
+                if (!script.exists()) {
+                    throw new Exception("run-exe.sh não encontrado.");
+                }
 
-        if (!wine.isFile()) {
-            throw new Exception("Wine não encontrado.");
-        }
+                File gameDir = exe.getParentFile();
 
-        if (!script.isFile()) {
-            throw new Exception("run-exe.sh não encontrado.");
-        }
+                List<String> command = new ArrayList<>();
+                command.add("/system/bin/sh");
+                command.add(script.getAbsolutePath());
+                command.add(exe.getAbsolutePath());
 
-        if (!script.setExecutable(true, true) && !script.canExecute()) {
-            throw new Exception("Não foi possível executar run-exe.sh.");
-        }
+                ProcessBuilder builder = new ProcessBuilder(command);
+                builder.directory(gameDir);
+                builder.redirectErrorStream(true);
 
-        String prefixName = game.prefixName;
+                builder.environment().put(
+                        "POCKETX86_HOME", home.getAbsolutePath());
 
-        if (prefixName == null || prefixName.trim().isEmpty()) {
-            prefixName = "default";
-        }
+                builder.environment().put(
+                        "POCKETX86_PREFIX",
+                        new File(home, "prefixes/default").getAbsolutePath());
 
-        if (prefixName.contains("/") || prefixName.contains("..")) {
-            throw new Exception("Nome de prefixo inválido.");
-        }
+                builder.environment().put(
+                        "POCKETX86_GAME_DIR",
+                        gameDir.getAbsolutePath());
 
-        File prefix = new File(home, "prefixes/" + prefixName);
+                builder.environment().put(
+                        "POCKETX86_GAME_NAME", exe.getName());
 
-        if (!prefix.exists() && !prefix.mkdirs()) {
-            throw new Exception("Não foi possível criar o prefixo Wine.");
-        }
+                runningProcess = builder.start();
 
-        File exe = new File(game.exePath);
+                mainHandler.post(() ->
+                        callback.onStarted("Iniciando " + exe.getName()));
 
-        File gameDir = game.workingDir != null
-                ? new File(game.workingDir)
-                : exe.getParentFile();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(
+                                runningProcess.getInputStream()))) {
 
-        if (gameDir == null || !gameDir.isDirectory()) {
-            throw new Exception("Diretório do jogo inválido.");
-        }
+                    String line;
 
-        List<String> command = new ArrayList<>();
-
-        command.add("/system/bin/sh");
-        command.add(script.getAbsolutePath());
-        command.add(exe.getAbsolutePath());
-
-        ProcessBuilder builder = new ProcessBuilder(command);
-
-        builder.directory(home);
-        builder.redirectErrorStream(true);
-
-        Map<String, String> env = builder.environment();
-
-        env.put("POCKETX86_HOME", home.getAbsolutePath());
-        env.put("POCKETX86_PREFIX", prefix.getAbsolutePath());
-        env.put("POCKETX86_GAME_DIR", gameDir.getAbsolutePath());
-        env.put("POCKETX86_GAME_NAME", exe.getName());
-
-        applyBox64Preset(env, game.box64Preset);
-
-        switch (game.graphicsBackend) {
-
-            case DXVK:
-                env.put("POCKETX86_GRAPHICS", "DXVK");
-                env.put("POCKETX86_DXVK", "1");
-                env.put("POCKETX86_VKD3D", "0");
-                break;
-
-            case VKD3D:
-                env.put("POCKETX86_GRAPHICS", "VKD3D");
-                env.put("POCKETX86_DXVK", "0");
-                env.put("POCKETX86_VKD3D", "1");
-                break;
-
-            default:
-                env.put("POCKETX86_GRAPHICS", "WINE_D3D");
-                env.put("POCKETX86_DXVK", "0");
-                env.put("POCKETX86_VKD3D", "0");
-                break;
-        }
-
-        if (game.resolutionWidth > 0 &&
-                game.resolutionHeight > 0) {
-
-            env.put("POCKETX86_WIDTH",
-                    String.valueOf(game.resolutionWidth));
-
-            env.put("POCKETX86_HEIGHT",
-                    String.valueOf(game.resolutionHeight));
-        }
-
-        if (game.forceFullscreen) {
-            env.put("POCKETX86_FULLSCREEN", "1");
-        }
-
-        if (game.extraEnv != null &&
-                !game.extraEnv.trim().isEmpty()) {
-
-            for (String pair : game.extraEnv.split(";")) {
-
-                String[] kv = pair.split("=", 2);
-
-                if (kv.length == 2) {
-                    String key = kv[0].trim();
-
-                    if (key.matches("[A-Za-z_][A-Za-z0-9_]*")) {
-                        env.put(key, kv[1].trim());
+                    while ((line = reader.readLine()) != null) {
+                        String output = line;
+                        mainHandler.post(() ->
+                                callback.onOutput(output));
                     }
                 }
+
+                int exitCode = runningProcess.waitFor();
+
+                mainHandler.post(() ->
+                        callback.onFinished(exitCode));
+
+            } catch (Exception e) {
+                mainHandler.post(() ->
+                        callback.onError(e.getMessage()));
             }
-        }
-
-        SettingsManager settings = new SettingsManager(context);
-
-        env.put("BOX64_LOG",
-                settings.isBox64Log() ? "1" : "0");
-
-        env.put("WINEDEBUG",
-                settings.isWineDebug() ? "+relay,+seh" : "-all");
-
-        return builder.start();
+        });
     }
 
-    private void applyBox64Preset(
-            Map<String, String> env,
-            Game.Box64Preset preset) {
-
-        if (preset == null) {
-            preset = Game.Box64Preset.STABILITY;
-        }
-
-        switch (preset) {
-
-            case PERFORMANCE:
-                env.put("BOX64_DYNAREC", "1");
-                env.put("BOX64_DYNAREC_FASTNAN", "1");
-                env.put("BOX64_DYNAREC_FASTROUND", "1");
-                env.put("BOX64_DYNAREC_STRONGMEM", "0");
-                env.put("BOX64_DYNAREC_CALLRET", "1");
-                env.put("BOX64_MAXCPU", "4");
-                break;
-
-            case STABILITY:
-                env.put("BOX64_DYNAREC", "1");
-                env.put("BOX64_DYNAREC_FASTNAN", "0");
-                env.put("BOX64_DYNAREC_FASTROUND", "0");
-                env.put("BOX64_DYNAREC_STRONGMEM", "1");
-                env.put("BOX64_MAXCPU", "2");
-                break;
-
-            case COMPATIBILITY:
-                env.put("BOX64_DYNAREC", "0");
-                env.put("BOX64_DYNAREC_STRONGMEM", "1");
-                env.put("BOX64_MAXCPU", "1");
-                break;
+    public void stop() {
+        if (runningProcess != null) {
+            runningProcess.destroy();
+            runningProcess = null;
         }
     }
 
-    private File resolveRootfs(File home) {
-
-        File runtimeRoot = new File(home, "runtime/rootfs");
-
-        if (runtimeRoot.isDirectory()) {
-            return runtimeRoot;
-        }
-
-        return new File(home, "rootfs");
-    }
-
-    private File resolveProot(File home) {
-
-        File runtimeProot = new File(home, "runtime/bin/proot");
-
-        if (runtimeProot.isFile()) {
-            return runtimeProot;
-        }
-
-        return new File(home, "bin/proot");
+    public void shutdown() {
+        stop();
+        executor.shutdownNow();
     }
 }
